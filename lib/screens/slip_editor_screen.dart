@@ -1,0 +1,461 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import '../models/emergency_slip.dart';
+import '../services/payload_builder.dart';
+import '../widgets/emergency_slip_card.dart';
+import '../widgets/keyboard_dismiss_wrapper.dart';
+import '../widgets/monochrome_button.dart';
+
+/// Feature 1: Single-screen scrollable dual QR + 1D Barcode emergency slip
+/// generator with dynamic top price/expiry header, bottom currency caption,
+/// pure monochrome Light/Dark/Auto mode, and outside-tap keyboard dismissal.
+class SlipEditorScreen extends StatefulWidget {
+  const SlipEditorScreen({
+    super.key,
+    required this.themeMode,
+    required this.onThemeModeChanged,
+  });
+
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
+
+  @override
+  State<SlipEditorScreen> createState() => _SlipEditorScreenState();
+}
+
+class _SlipEditorScreenState extends State<SlipEditorScreen> {
+  SlipInputMode _inputMode = SlipInputMode.giftCard;
+  BankQrStandard _bankStandard = BankQrStandard.auPayId;
+  CurrencyCountryOption _currency = CurrencyCountryOption.defaults.first;
+  RetailBarcodeType _barcodeType = RetailBarcodeType.code128;
+  EmergencyCategory _category = EmergencyCategory.food;
+
+  final _dollarsController = TextEditingController(text: '50');
+  final _centsController = TextEditingController(text: '00');
+  final _qrPayloadController = TextEditingController(
+    text: 'STOWSLIP-DEMO-EMERGENCY-VOUCHER-5000',
+  );
+  final _payeeIdController = TextEditingController();
+  final _payeeNameController = TextEditingController(text: 'Emergency Reserve');
+  final _referenceController = TextEditingController(text: 'Food & Water');
+  final _barcodeController = TextEditingController(text: '9312345678901');
+  final _pinController = TextEditingController();
+
+  DateTime? _expiryDate;
+  bool _showPin = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _expiryDate = DateTime(DateTime.now().year + 1, 12, 31);
+  }
+
+  @override
+  void dispose() {
+    _dollarsController.dispose();
+    _centsController.dispose();
+    _qrPayloadController.dispose();
+    _payeeIdController.dispose();
+    _payeeNameController.dispose();
+    _referenceController.dispose();
+    _barcodeController.dispose();
+    _pinController.dispose();
+    super.dispose();
+  }
+
+  int get _parsedDollars => int.tryParse(_dollarsController.text.trim()) ?? 0;
+
+  int get _parsedCents {
+    final parsed = int.tryParse(_centsController.text.trim()) ?? 0;
+    return parsed.clamp(0, 99);
+  }
+
+  String get _resolvedQrPayload {
+    if (_inputMode == SlipInputMode.bankTransfer) {
+      return PayloadBuilder.buildBankTransferPayload(
+        standard: _bankStandard,
+        payeeIdentifier: _payeeIdController.text,
+        payeeName: _payeeNameController.text,
+        currency: _currency,
+        dollars: _parsedDollars,
+        cents: _parsedCents,
+        reference: _referenceController.text,
+      );
+    }
+    return _qrPayloadController.text.trim();
+  }
+
+  EmergencySlip get _currentSlip => EmergencySlip(
+        inputMode: _inputMode,
+        currency: _currency,
+        dollars: _parsedDollars,
+        cents: _parsedCents,
+        qrPayload: _resolvedQrPayload,
+        barcodeData: _barcodeController.text.trim(),
+        barcodeType: _barcodeType,
+        barcodePin: _pinController.text.trim(),
+        expiryDate: _expiryDate,
+        category: _category,
+      );
+
+  Future<void> _pickExpiryDate() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final now = DateTime.now();
+    final initial = _expiryDate ?? DateTime(now.year + 1, 12, 31);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2099),
+    );
+    if (picked != null && mounted) {
+      setState(() => _expiryDate = picked);
+    }
+  }
+
+  void _openAppearanceSheet() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (sheetContext) {
+        final fg = Theme.of(sheetContext).colorScheme.onSurface;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Settings — Switch Light/Dark modes',
+                  style: TextStyle(
+                    color: fg,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                MonochromeButton(
+                  label: 'Auto mode',
+                  isSelected: widget.themeMode == ThemeMode.system,
+                  onPressed: () {
+                    widget.onThemeModeChanged(ThemeMode.system);
+                    Navigator.of(sheetContext).pop();
+                  },
+                ),
+                const SizedBox(height: 10),
+                MonochromeButton(
+                  label: 'Light mode',
+                  isSelected: widget.themeMode == ThemeMode.light,
+                  onPressed: () {
+                    widget.onThemeModeChanged(ThemeMode.light);
+                    Navigator.of(sheetContext).pop();
+                  },
+                ),
+                const SizedBox(height: 10),
+                MonochromeButton(
+                  label: 'Dark mode',
+                  isSelected: widget.themeMode == ThemeMode.dark,
+                  onPressed: () {
+                    widget.onThemeModeChanged(ThemeMode.dark);
+                    Navigator.of(sheetContext).pop();
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final slip = _currentSlip;
+    final fg = Theme.of(context).colorScheme.onSurface;
+
+    return KeyboardDismissWrapper(
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('StowSlip'),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: MonochromeButton(
+                label: 'Appearance',
+                compact: true,
+                onPressed: _openAppearanceSheet,
+              ),
+            ),
+          ],
+        ),
+        body: SafeArea(
+          child: SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // LIVE SINGLE-SCREEN SCROLLABLE SLIP PREVIEW
+                EmergencySlipCard(
+                  slip: slip,
+                  showPin: _showPin,
+                  onTogglePin: () => setState(() => _showPin = !_showPin),
+                ),
+                const SizedBox(height: 24),
+
+                // SECTION 1: DIY INPUT MODE
+                Text(
+                  '1. Slip Input Mode (Non-Custodial)',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: SlipInputMode.values.map((mode) {
+                    return MonochromeButton(
+                      label: mode.label,
+                      compact: true,
+                      isSelected: _inputMode == mode,
+                      onPressed: () => setState(() => _inputMode = mode),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 20),
+
+                // SECTION 2: CURRENCY COUNTRY CODE + FIXED AMOUNT ($X and Y cents)
+                Text(
+                  '2. Currency Country Code & Fixed Amount',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: CurrencyCountryOption.defaults.map((option) {
+                    return MonochromeButton(
+                      label: option.shortLabel,
+                      compact: true,
+                      isSelected:
+                          _currency.currencyCode == option.currencyCode &&
+                              _currency.countryCode == option.countryCode,
+                      onPressed: () => setState(() => _currency = option),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 2,
+                      child: TextField(
+                        key: const Key('dollars_input'),
+                        controller: _dollarsController,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                          LengthLimitingTextInputFormatter(7),
+                        ],
+                        decoration: InputDecoration(
+                          labelText: 'Whole (${_currency.symbol}X)',
+                          hintText: '50',
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextField(
+                        key: const Key('cents_input'),
+                        controller: _centsController,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                          LengthLimitingTextInputFormatter(2),
+                        ],
+                        decoration: const InputDecoration(
+                          labelText: 'Cents (00-99)',
+                          hintText: '00',
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+
+                // SECTION 3: EXPIRY DATE (SHOWN BELOW PRICE ABOVE QR CODE)
+                Text(
+                  '3. Expiry Date (QR Code & Barcode)',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    MonochromeButton(
+                      label: 'Set Expiry Date',
+                      compact: true,
+                      isSelected: _expiryDate != null,
+                      onPressed: _pickExpiryDate,
+                    ),
+                    MonochromeButton(
+                      label: 'No expiry',
+                      compact: true,
+                      isSelected: _expiryDate == null,
+                      onPressed: () => setState(() => _expiryDate = null),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+
+                // SECTION 4: QR CODE PAYLOAD INPUT
+                Text(
+                  '4. QR Code Payload',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 10),
+                if (_inputMode == SlipInputMode.bankTransfer) ...[
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: BankQrStandard.values.map((std) {
+                      return MonochromeButton(
+                        label: std.label,
+                        compact: true,
+                        isSelected: _bankStandard == std,
+                        onPressed: () => setState(() => _bankStandard = std),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const Key('payee_id_input'),
+                    controller: _payeeIdController,
+                    decoration: InputDecoration(
+                      labelText: _bankStandard == BankQrStandard.auPayId
+                          ? 'PayID (Email / Phone / ABN)'
+                          : _bankStandard == BankQrStandard.sepaEpc
+                              ? 'IBAN'
+                              : 'UPI ID (e.g. name@bank)',
+                    ),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _payeeNameController,
+                    decoration: const InputDecoration(labelText: 'Payee Name'),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _referenceController,
+                    decoration: const InputDecoration(
+                      labelText: 'Payment Reference',
+                    ),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ] else
+                  TextField(
+                    key: const Key('qr_payload_input'),
+                    controller: _qrPayloadController,
+                    maxLines: 2,
+                    decoration: const InputDecoration(
+                      labelText: 'Voucher / Payment QR Payload',
+                      hintText: 'Paste gift card QR text or payment link',
+                    ),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                const SizedBox(height: 20),
+
+                // SECTION 5: 1D RETAIL BARCODE (BELOW QR CODE)
+                Text(
+                  '5. 1D Retail Barcode (Banks, Supermarkets & Pharmacies)',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: RetailBarcodeType.values.map((type) {
+                    return MonochromeButton(
+                      label: type.label,
+                      compact: true,
+                      isSelected: _barcodeType == type,
+                      onPressed: () => setState(() => _barcodeType = type),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  key: const Key('barcode_data_input'),
+                  controller: _barcodeController,
+                  decoration: InputDecoration(
+                    labelText: 'Barcode Number (${_barcodeType.label})',
+                    helperText: _barcodeType.hint,
+                    errorText: slip.validateBarcodeData(),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  key: const Key('barcode_pin_input'),
+                  controller: _pinController,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Optional Gift Card PIN (Masked by Default)',
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+                const SizedBox(height: 20),
+
+                // SECTION 6: EMERGENCY CATEGORY TAG
+                Text(
+                  '6. Emergency Purpose Tag',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: EmergencyCategory.values.map((cat) {
+                    return MonochromeButton(
+                      label: cat.label,
+                      compact: true,
+                      isSelected: _category == cat,
+                      onPressed: () => setState(() => _category = cat),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 28),
+
+                // LEGAL & TRADEMARK ATTRIBUTION FOOTER
+                Divider(color: fg, thickness: 1),
+                const SizedBox(height: 12),
+                Text(
+                  'Non-Custodial Utility: StowSlip formats and displays your '
+                  'existing payment or prepaid voucher codes locally on-device. '
+                  'StowSlip does not hold, transmit, or clear funds.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'QR Code is a registered trademark of DENSO WAVE INCORPORATED.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
