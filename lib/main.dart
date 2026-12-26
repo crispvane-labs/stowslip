@@ -1,5 +1,7 @@
+import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart';
 import 'screens/slip_editor_screen.dart';
+import 'services/photos_saver_service.dart';
 import 'theme/stowslip_theme.dart';
 
 void main() {
@@ -7,9 +9,16 @@ void main() {
 }
 
 class StowSlipApp extends StatefulWidget {
-  const StowSlipApp({super.key, this.initialThemeMode = ThemeMode.system});
+  const StowSlipApp({
+    super.key,
+    this.initialThemeMode = ThemeMode.system,
+    this.photosSaver,
+    this.imageExporter,
+  });
 
   final ThemeMode initialThemeMode;
+  final PhotosSaverService? photosSaver;
+  final Future<Uint8List> Function(GlobalKey boundaryKey)? imageExporter;
 
   @override
   State<StowSlipApp> createState() => _StowSlipAppState();
@@ -35,6 +44,8 @@ class _StowSlipAppState extends State<StowSlipApp> {
       home: SlipEditorScreen(
         themeMode: _themeMode,
         onThemeModeChanged: (mode) => setState(() => _themeMode = mode),
+        photosSaver: widget.photosSaver,
+        imageExporter: widget.imageExporter,
       ),
     );
   }

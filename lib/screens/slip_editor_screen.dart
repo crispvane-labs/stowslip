@@ -1,9 +1,12 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import '../models/emergency_slip.dart';
 import '../services/payload_builder.dart';
+import '../services/photos_saver_service.dart';
+import '../services/slip_image_exporter.dart';
 import '../widgets/emergency_slip_card.dart';
 import '../widgets/keyboard_dismiss_wrapper.dart';
+import '../widgets/locked_album_guide_sheet.dart';
 import '../widgets/monochrome_button.dart';
 
 /// Feature 1: Single-screen scrollable dual QR + 1D Barcode emergency slip
@@ -14,10 +17,14 @@ class SlipEditorScreen extends StatefulWidget {
     super.key,
     required this.themeMode,
     required this.onThemeModeChanged,
+    this.photosSaver,
+    this.imageExporter,
   });
 
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
+  final PhotosSaverService? photosSaver;
+  final Future<Uint8List> Function(GlobalKey boundaryKey)? imageExporter;
 
   @override
   State<SlipEditorScreen> createState() => _SlipEditorScreenState();
@@ -43,6 +50,11 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
 
   DateTime? _expiryDate;
   bool _showPin = false;
+  bool _isSavingPhotos = false;
+  bool _savedToPhotos = false;
+  String? _statusMessage;
+
+  final GlobalKey _slipBoundaryKey = GlobalKey();
 
   @override
   void initState() {
@@ -97,6 +109,78 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
         expiryDate: _expiryDate,
         category: _category,
       );
+
+  Future<void> _saveToPhotos() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final slip = _currentSlip;
+    if (!slip.hasQrPayload && !slip.hasBarcodeData) {
+      setState(() {
+        _savedToPhotos = false;
+        _statusMessage =
+            'Enter a QR code payload or 1D barcode number before saving to Photos.';
+      });
+      return;
+    }
+    if (slip.validateBarcodeData() != null) {
+      setState(() {
+        _savedToPhotos = false;
+        _statusMessage =
+            'Fix the 1D barcode format error before saving to Photos.';
+      });
+      return;
+    }
+
+    setState(() {
+      _isSavingPhotos = true;
+      _statusMessage = null;
+    });
+
+    try {
+      final exporter =
+          widget.imageExporter ?? SlipImageExporter.captureZeroExifPng;
+      final pngBytes = await exporter(_slipBoundaryKey);
+      final saver = widget.photosSaver ?? const GalPhotosSaverService();
+      final timestamp = DateTime.now().millisecondsSinceEpoch;
+      final fileName =
+          'stowslip_${slip.currency.currencyCode.toLowerCase()}_$timestamp.png';
+
+      final result = await saver.savePngToPhotos(
+        pngBytes: pngBytes,
+        albumName: 'StowSlip',
+        fileName: fileName,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _isSavingPhotos = false;
+        _savedToPhotos = result.status == PhotoSaveStatus.saved;
+        _statusMessage = result.message;
+      });
+
+      if (result.status == PhotoSaveStatus.saved) {
+        _openLockedAlbumGuide();
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isSavingPhotos = false;
+        _savedToPhotos = false;
+        _statusMessage = 'Could not export emergency slip image.';
+      });
+    }
+  }
+
+  void _openLockedAlbumGuide() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (_) => const LockedAlbumGuideSheet(albumName: 'StowSlip'),
+    );
+  }
 
   Future<void> _pickExpiryDate() async {
     FocusManager.instance.primaryFocus?.unfocus();
@@ -201,11 +285,57 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 // LIVE SINGLE-SCREEN SCROLLABLE SLIP PREVIEW
-                EmergencySlipCard(
-                  slip: slip,
-                  showPin: _showPin,
-                  onTogglePin: () => setState(() => _showPin = !_showPin),
+                RepaintBoundary(
+                  key: _slipBoundaryKey,
+                  child: EmergencySlipCard(
+                    slip: slip,
+                    showPin: _showPin,
+                    onTogglePin: () => setState(() => _showPin = !_showPin),
+                  ),
                 ),
+                const SizedBox(height: 14),
+
+                // FEATURE 2 ACTIONS: ZERO-EXIF SAVE TO PHOTOS + LOCKED ALBUM GUIDE
+                Row(
+                  children: [
+                    Expanded(
+                      child: MonochromeButton(
+                        key: const Key('save_to_photos_button'),
+                        label: _isSavingPhotos
+                            ? 'Saving Zero-EXIF PNG...'
+                            : 'Save to Photos (Zero-EXIF)',
+                        isSelected: _savedToPhotos,
+                        onPressed: _isSavingPhotos ? null : _saveToPhotos,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    MonochromeButton(
+                      key: const Key('locked_album_guide_button'),
+                      label: 'Locked Album Guide',
+                      compact: true,
+                      onPressed: _openLockedAlbumGuide,
+                    ),
+                  ],
+                ),
+                if (_statusMessage != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    key: const Key('photos_status_banner'),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      border: Border.all(color: fg, width: 1.5),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      _statusMessage!,
+                      style: TextStyle(
+                        color: fg,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 24),
 
                 // SECTION 1: DIY INPUT MODE
