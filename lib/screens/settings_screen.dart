@@ -1,15 +1,17 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import '../services/data_directory_service.dart';
 import '../services/offline_cache_service.dart';
 import '../services/pin_lock_service.dart';
 import '../services/vault_storage_service.dart';
 import '../widgets/keyboard_dismiss_wrapper.dart';
 import '../widgets/monochrome_button.dart';
 
-/// Feature 4 & 6: Pure monochrome Settings screen containing:
+/// Feature 4, 6, 8 & 9: Pure monochrome Settings screen containing:
 /// - `Switch Light/Dark modes` (Light mode, Dark mode, Auto mode)
 /// - `Biometric Vault Lock` toggle and `4-Digit Optional PIN Code Lock`
-/// - `Lock-on-Background Timeout`
+/// - `App Data Folder & Cloud Drive Sync` (`StowSlip_app_data` + `Choose Folder`)
+/// - `Offline Mode (Zero Network)` self-check
 /// - `Shortcut Mapping` (all actions unassigned by default; user clicks to assign)
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({
@@ -19,6 +21,10 @@ class SettingsScreen extends StatelessWidget {
     this.hasPinConfigured = false,
     this.onSetPin,
     this.onRemovePin,
+    this.onChooseDataFolder,
+    this.onSyncDataFolderNow,
+    this.onResetDataFolder,
+    this.folderSyncStatusMessage,
   });
 
   final StowSlipSettings settings;
@@ -26,6 +32,10 @@ class SettingsScreen extends StatelessWidget {
   final bool hasPinConfigured;
   final Future<void> Function(String pin)? onSetPin;
   final Future<void> Function()? onRemovePin;
+  final Future<void> Function()? onChooseDataFolder;
+  final Future<void> Function()? onSyncDataFolderNow;
+  final Future<void> Function()? onResetDataFolder;
+  final String? folderSyncStatusMessage;
 
   static const Map<String, String> _shortcutLabels = {
     'new_slip': 'Create New Emergency Slip',
@@ -292,7 +302,94 @@ class SettingsScreen extends StatelessWidget {
             ],
             const SizedBox(height: 24),
 
-            // 3. 100% OFFLINE MODE VERIFICATION (ZERO NETWORK)
+            // 3. APP DATA FOLDER & CLOUD DRIVE SYNC (StowSlip_app_data + CHOOSE FOLDER)
+            Divider(color: fg, thickness: 1),
+            const SizedBox(height: 16),
+            Text(
+              'App Data Folder & Cloud Drive Sync',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'All QR codes, 1D barcodes, encrypted vault records, and exports '
+              'are saved by default to Device Documents/${DataDirectoryService.defaultFolderName}. '
+              'Use "Choose Folder" to select an alternate local folder or a '
+              'Google Drive, iCloud Drive, Dropbox, or OneDrive folder to save '
+              'and sync all data.',
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                border: Border.all(color: fg, width: 1.5),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Active Data Folder:',
+                    style: Theme.of(context).textTheme.labelLarge,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    settings.displayDataDirectoryLabel,
+                    key: const Key('settings_active_data_folder'),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                MonochromeButton(
+                  key: const Key('settings_choose_folder_button'),
+                  label: 'Choose Folder',
+                  compact: true,
+                  isSelected: settings.hasCustomDataDirectory,
+                  onPressed: onChooseDataFolder,
+                ),
+                MonochromeButton(
+                  key: const Key('settings_sync_folder_now_button'),
+                  label: 'Sync Now',
+                  compact: true,
+                  onPressed: onSyncDataFolderNow,
+                ),
+                if (settings.hasCustomDataDirectory)
+                  MonochromeButton(
+                    key: const Key('settings_reset_folder_button'),
+                    label: 'Reset to Default (${DataDirectoryService.defaultFolderName})',
+                    compact: true,
+                    onPressed: onResetDataFolder,
+                  ),
+              ],
+            ),
+            if (folderSyncStatusMessage != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                key: const Key('settings_folder_status_banner'),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  border: Border.all(color: fg, width: 1.5),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  folderSyncStatusMessage!,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 24),
+
+            // 4. 100% OFFLINE MODE VERIFICATION (ZERO NETWORK)
             Divider(color: fg, thickness: 1),
             const SizedBox(height: 16),
             Text(

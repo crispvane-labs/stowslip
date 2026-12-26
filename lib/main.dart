@@ -8,6 +8,7 @@ import 'screens/slip_editor_screen.dart';
 import 'screens/vault_screen.dart';
 import 'services/biometric_auth_service.dart';
 import 'services/code_scanner_service.dart';
+import 'services/data_directory_service.dart';
 import 'services/documents_export_service.dart';
 import 'services/media_import_service.dart';
 import 'services/offline_cache_service.dart';
@@ -45,6 +46,7 @@ class StowSlipApp extends StatefulWidget {
     this.isDesktopOverride,
     this.vaultStorage,
     this.offlineCache,
+    this.dataDirectoryService,
     this.biometricAuth,
     this.pinHashIterations = PinLockService.defaultIterations,
   });
@@ -60,6 +62,7 @@ class StowSlipApp extends StatefulWidget {
   final bool? isDesktopOverride;
   final VaultStorageService? vaultStorage;
   final OfflineCacheService? offlineCache;
+  final DataDirectoryService? dataDirectoryService;
   final BiometricAuthService? biometricAuth;
   final int pinHashIterations;
 
@@ -68,8 +71,10 @@ class StowSlipApp extends StatefulWidget {
 }
 
 class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
+  late final DataDirectoryService _dataDirectoryService;
   late final VaultStorageService _vaultStorage;
   late final OfflineCacheService _offlineCache;
+  late final DocumentsExportService _documentsExporter;
   late final BiometricAuthService _biometricAuth;
 
   StowSlipSection _activeSection = StowSlipSection.editor;
@@ -78,20 +83,37 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
   PinHashRecord? _pinHash;
   bool _vaultLocked = true;
   DateTime? _backgroundedAt;
+  String? _folderSyncStatusMessage;
 
   EmergencySlip? _loadedSlip;
+  EmergencySlip? _latestActiveSlip;
   int _loadedSlipRevision = 0;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _vaultStorage = widget.vaultStorage ?? EncryptedLocalVaultStorageService();
-    _offlineCache = widget.offlineCache ?? const LocalOfflineCacheService();
-    _biometricAuth = widget.biometricAuth ?? LocalBiometricAuthService();
     _settings = StowSlipSettings(
       themeMode: widget.initialThemeMode ?? ThemeMode.system,
     );
+    _dataDirectoryService =
+        widget.dataDirectoryService ?? const LocalDataDirectoryService();
+    _vaultStorage = widget.vaultStorage ??
+        EncryptedLocalVaultStorageService(
+          customFolderPathProvider: () => _settings.customDataDirectoryPath,
+          dataDirectoryService: _dataDirectoryService,
+        );
+    _offlineCache = widget.offlineCache ??
+        LocalOfflineCacheService(
+          customFolderPathProvider: () => _settings.customDataDirectoryPath,
+          dataDirectoryService: _dataDirectoryService,
+        );
+    _documentsExporter = widget.documentsExporter ??
+        LocalDocumentsExportService(
+          customFolderPathProvider: () => _settings.customDataDirectoryPath,
+          dataDirectoryService: _dataDirectoryService,
+        );
+    _biometricAuth = widget.biometricAuth ?? LocalBiometricAuthService();
     _loadPersistedState();
   }
 
@@ -197,6 +219,39 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
     });
   }
 
+  Future<void> _chooseDataFolder() async {
+    final chosen = await _dataDirectoryService.pickAlternateFolder();
+    if (!mounted) return;
+    if (chosen == null || chosen.trim().isEmpty) {
+      setState(() {
+        _folderSyncStatusMessage = 'Folder selection was cancelled.';
+      });
+      return;
+    }
+
+    final nextSettings = _settings.copyWith(
+      customDataDirectoryPath: chosen.trim(),
+    );
+    await _updateSettings(nextSettings);
+    await _syncDataFolderNow();
+  }
+
+  Future<void> _resetDataFolderToDefault() async {
+    final nextSettings = _settings.copyWith(customDataDirectoryPath: '');
+    await _updateSettings(nextSettings);
+    await _syncDataFolderNow();
+  }
+
+  Future<void> _syncDataFolderNow() async {
+    final result = await _dataDirectoryService.syncAllAppData(
+      customFolderPath: _settings.customDataDirectoryPath,
+      activeSlip: _latestActiveSlip ?? _loadedSlip,
+      vaultSlips: _vaultSlips,
+    );
+    if (!mounted) return;
+    setState(() => _folderSyncStatusMessage = result.message);
+  }
+
   Future<void> _saveSlipToVault(EmergencySlip slip) async {
     final now = DateTime.now();
     final record = VaultSlipRecord(
@@ -210,6 +265,11 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
     await _vaultStorage.saveSlips(updated);
     if (!mounted) return;
     setState(() => _vaultSlips = updated);
+    await _dataDirectoryService.syncAllAppData(
+      customFolderPath: _settings.customDataDirectoryPath,
+      activeSlip: _latestActiveSlip ?? slip,
+      vaultSlips: updated,
+    );
   }
 
   Future<void> _deleteVaultSlip(String id) async {
@@ -217,6 +277,11 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
     await _vaultStorage.saveSlips(updated);
     if (!mounted) return;
     setState(() => _vaultSlips = updated);
+    await _dataDirectoryService.syncAllAppData(
+      customFolderPath: _settings.customDataDirectoryPath,
+      activeSlip: _latestActiveSlip ?? _loadedSlip,
+      vaultSlips: updated,
+    );
   }
 
   void _openVaultSlipInEditor(VaultSlipRecord record) {
@@ -235,14 +300,17 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
           onThemeModeChanged: (mode) =>
               _updateSettings(_settings.copyWith(themeMode: mode)),
           photosSaver: widget.photosSaver,
-          documentsExporter: widget.documentsExporter,
+          documentsExporter: _documentsExporter,
           imageExporter: widget.imageExporter,
           mediaImporter: widget.mediaImporter,
           liveScanner: widget.liveScanner,
           webcamPhotoCapturer: widget.webcamPhotoCapturer,
           isDesktopOverride: widget.isDesktopOverride,
           onSaveToVault: _saveSlipToVault,
-          onSlipChanged: (slip) => _offlineCache.saveLastActiveSlip(slip),
+          onSlipChanged: (slip) {
+            _latestActiveSlip = slip;
+            _offlineCache.saveLastActiveSlip(slip);
+          },
           loadedSlip: _loadedSlip,
           loadedSlipRevision: _loadedSlipRevision,
           showAppBar: false,
@@ -256,6 +324,10 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
           hasPinConfigured: _pinHash != null,
           onSetPin: _setPinCode,
           onRemovePin: _removePinCode,
+          onChooseDataFolder: _chooseDataFolder,
+          onSyncDataFolderNow: _syncDataFolderNow,
+          onResetDataFolder: _resetDataFolderToDefault,
+          folderSyncStatusMessage: _folderSyncStatusMessage,
         );
       case StowSlipSection.vault:
         return VaultScreen(

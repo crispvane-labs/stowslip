@@ -1,8 +1,8 @@
 import 'dart:io';
 import 'dart:typed_data';
-import 'package:path_provider/path_provider.dart';
 import 'package:printing/printing.dart';
 import '../models/emergency_slip.dart';
+import 'data_directory_service.dart';
 import 'pdf_print_service.dart';
 
 enum ExportActionStatus { success, cancelled, failed }
@@ -37,7 +37,13 @@ abstract class DocumentsExportService {
 }
 
 class LocalDocumentsExportService implements DocumentsExportService {
-  const LocalDocumentsExportService();
+  const LocalDocumentsExportService({
+    this.customFolderPathProvider,
+    this.dataDirectoryService = const LocalDataDirectoryService(),
+  });
+
+  final String Function()? customFolderPathProvider;
+  final DataDirectoryService dataDirectoryService;
 
   @override
   Future<ExportActionResult> exportToDocuments({
@@ -46,8 +52,12 @@ class LocalDocumentsExportService implements DocumentsExportService {
     required SlipPaperSize paperSize,
   }) async {
     try {
-      final docsDir = await getApplicationDocumentsDirectory();
-      final exportDir = Directory('${docsDir.path}/StowSlip_Exports');
+      final customPath = customFolderPathProvider?.call();
+      final appDataDir = await dataDirectoryService.resolveDataDirectory(
+        customFolderPath: customPath,
+      );
+      final sep = Platform.pathSeparator;
+      final exportDir = Directory('${appDataDir.path}${sep}exports');
       if (!await exportDir.exists()) {
         await exportDir.create(recursive: true);
       }
@@ -56,20 +66,23 @@ class LocalDocumentsExportService implements DocumentsExportService {
       final code = slip.currency.currencyCode.toLowerCase();
       final baseName = 'stowslip_${code}_$stamp';
 
-      final pngFile = File('${exportDir.path}/$baseName.png');
+      final pngFile = File('${exportDir.path}$sep$baseName.png');
       await pngFile.writeAsBytes(zeroExifPngBytes, flush: true);
 
       final pdfBytes = await PdfPrintService.buildEmergencySlipPdf(
         slip: slip,
         paperSize: paperSize,
       );
-      final pdfFile = File('${exportDir.path}/$baseName.pdf');
+      final pdfFile = File('${exportDir.path}$sep$baseName.pdf');
       await pdfFile.writeAsBytes(pdfBytes, flush: true);
 
+      final folderLabel = (customPath?.trim().isNotEmpty ?? false)
+          ? '${appDataDir.path}${sep}exports'
+          : 'Documents/${DataDirectoryService.defaultFolderName}/exports';
       return ExportActionResult(
         status: ExportActionStatus.success,
         message:
-            'Exported zero-EXIF PNG & ${paperSize.label} PDF to Documents/StowSlip_Exports.',
+            'Exported zero-EXIF PNG & ${paperSize.label} PDF to $folderLabel.',
         pdfPath: pdfFile.path,
         pngPath: pngFile.path,
       );

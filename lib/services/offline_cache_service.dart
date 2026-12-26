@@ -2,9 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:barcode_widget/barcode_widget.dart' as bw;
-import 'package:path_provider/path_provider.dart';
 import '../models/emergency_slip.dart';
 import '../models/vault_slip_record.dart';
+import 'data_directory_service.dart';
 import 'pdf_print_service.dart';
 import 'pin_lock_service.dart';
 import 'png_metadata_stripper.dart';
@@ -32,11 +32,19 @@ abstract class OfflineCacheService {
 }
 
 class LocalOfflineCacheService implements OfflineCacheService {
-  const LocalOfflineCacheService();
+  const LocalOfflineCacheService({
+    this.customFolderPathProvider,
+    this.dataDirectoryService = const LocalDataDirectoryService(),
+  });
+
+  final String Function()? customFolderPathProvider;
+  final DataDirectoryService dataDirectoryService;
 
   Future<File> _cacheFile() async {
-    final dir = await getApplicationDocumentsDirectory();
-    return File('${dir.path}/stowslip_offline_active_slip.json');
+    final dir = await dataDirectoryService.resolveDataDirectory(
+      customFolderPath: customFolderPathProvider?.call(),
+    );
+    return File('${dir.path}${Platform.pathSeparator}active_slip.json');
   }
 
   @override

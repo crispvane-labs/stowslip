@@ -4,8 +4,8 @@ import 'dart:math';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:path_provider/path_provider.dart';
 import '../models/vault_slip_record.dart';
+import 'data_directory_service.dart';
 import 'pin_lock_service.dart';
 
 /// User preferences persisted locally on-device with zero telemetry.
@@ -18,6 +18,7 @@ class StowSlipSettings {
     this.biometricVaultLock = true,
     this.pinLockEnabled = false,
     this.autoLockSeconds = 60,
+    this.customDataDirectoryPath = '',
     this.shortcuts = const {
       'new_slip': '',
       'open_vault': '',
@@ -31,15 +32,23 @@ class StowSlipSettings {
   final bool biometricVaultLock;
   final bool pinLockEnabled;
   final int autoLockSeconds;
+  final String customDataDirectoryPath;
   final Map<String, String> shortcuts;
 
   bool get hasAnyVaultLock => biometricVaultLock || pinLockEnabled;
+
+  bool get hasCustomDataDirectory => customDataDirectoryPath.trim().isNotEmpty;
+
+  String get displayDataDirectoryLabel => hasCustomDataDirectory
+      ? customDataDirectoryPath.trim()
+      : 'Device Documents/${DataDirectoryService.defaultFolderName}';
 
   StowSlipSettings copyWith({
     ThemeMode? themeMode,
     bool? biometricVaultLock,
     bool? pinLockEnabled,
     int? autoLockSeconds,
+    String? customDataDirectoryPath,
     Map<String, String>? shortcuts,
   }) {
     return StowSlipSettings(
@@ -47,6 +56,8 @@ class StowSlipSettings {
       biometricVaultLock: biometricVaultLock ?? this.biometricVaultLock,
       pinLockEnabled: pinLockEnabled ?? this.pinLockEnabled,
       autoLockSeconds: autoLockSeconds ?? this.autoLockSeconds,
+      customDataDirectoryPath:
+          customDataDirectoryPath ?? this.customDataDirectoryPath,
       shortcuts: shortcuts ?? this.shortcuts,
     );
   }
@@ -57,6 +68,7 @@ class StowSlipSettings {
       'biometricVaultLock': biometricVaultLock,
       'pinLockEnabled': pinLockEnabled,
       'autoLockSeconds': autoLockSeconds,
+      'customDataDirectoryPath': customDataDirectoryPath,
       'shortcuts': shortcuts,
     };
   }
@@ -74,6 +86,8 @@ class StowSlipSettings {
       biometricVaultLock: (json['biometricVaultLock'] as bool?) ?? true,
       pinLockEnabled: (json['pinLockEnabled'] as bool?) ?? false,
       autoLockSeconds: (json['autoLockSeconds'] as num?)?.toInt() ?? 60,
+      customDataDirectoryPath:
+          (json['customDataDirectoryPath'] as String?) ?? '',
       shortcuts: rawShortcuts ?? const StowSlipSettings().shortcuts,
     );
   }
@@ -147,14 +161,21 @@ class VaultCipher {
 /// (`FlutterSecureStorage`) for the 256-bit AES-GCM key and an encrypted local
 /// file inside the app sandbox Documents directory.
 class EncryptedLocalVaultStorageService implements VaultStorageService {
-  EncryptedLocalVaultStorageService({FlutterSecureStorage? secureStorage})
-      : _secureStorage = secureStorage ?? const FlutterSecureStorage();
+  EncryptedLocalVaultStorageService({
+    FlutterSecureStorage? secureStorage,
+    this.customFolderPathProvider,
+    DataDirectoryService? dataDirectoryService,
+  })  : _secureStorage = secureStorage ?? const FlutterSecureStorage(),
+        _dataDirectoryService =
+            dataDirectoryService ?? const LocalDataDirectoryService();
 
   static const String _keyStorageKey = 'stowslip_aes256_vault_key_v1';
   static const String _settingsStorageKey = 'stowslip_settings_v1';
   static const String _pinHashStorageKey = 'stowslip_pin_hash_v1';
 
   final FlutterSecureStorage _secureStorage;
+  final String Function()? customFolderPathProvider;
+  final DataDirectoryService _dataDirectoryService;
 
   Future<List<int>> _getOrCreateMasterKey() async {
     final existing = await _secureStorage.read(key: _keyStorageKey);
@@ -170,8 +191,11 @@ class EncryptedLocalVaultStorageService implements VaultStorageService {
   }
 
   Future<File> _vaultFile() async {
-    final dir = await getApplicationDocumentsDirectory();
-    return File('${dir.path}/stowslip_vault.enc');
+    final customPath = customFolderPathProvider?.call();
+    final dir = await _dataDirectoryService.resolveDataDirectory(
+      customFolderPath: customPath,
+    );
+    return File('${dir.path}${Platform.pathSeparator}stowslip_vault.enc');
   }
 
   @override
