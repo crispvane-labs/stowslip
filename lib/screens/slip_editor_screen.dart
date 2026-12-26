@@ -1,7 +1,9 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../models/emergency_slip.dart';
+import '../services/documents_export_service.dart';
 import '../services/payload_builder.dart';
+import '../services/pdf_print_service.dart';
 import '../services/photos_saver_service.dart';
 import '../services/slip_image_exporter.dart';
 import '../widgets/emergency_slip_card.dart';
@@ -18,12 +20,14 @@ class SlipEditorScreen extends StatefulWidget {
     required this.themeMode,
     required this.onThemeModeChanged,
     this.photosSaver,
+    this.documentsExporter,
     this.imageExporter,
   });
 
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final PhotosSaverService? photosSaver;
+  final DocumentsExportService? documentsExporter;
   final Future<Uint8List> Function(GlobalKey boundaryKey)? imageExporter;
 
   @override
@@ -49,9 +53,14 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
   final _pinController = TextEditingController();
 
   DateTime? _expiryDate;
+  SlipPaperSize _paperSize = SlipPaperSize.a4;
   bool _showPin = false;
   bool _isSavingPhotos = false;
   bool _savedToPhotos = false;
+  bool _isExportingDocs = false;
+  bool _exportedToDocs = false;
+  bool _isPrinting = false;
+  bool _printedSlip = false;
   String? _statusMessage;
 
   final GlobalKey _slipBoundaryKey = GlobalKey();
@@ -166,6 +175,100 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
         _isSavingPhotos = false;
         _savedToPhotos = false;
         _statusMessage = 'Could not export emergency slip image.';
+      });
+    }
+  }
+
+  String? _validateBeforeOutput(EmergencySlip slip) {
+    if (!slip.hasQrPayload && !slip.hasBarcodeData) {
+      return 'Enter a QR code payload or 1D barcode number first.';
+    }
+    if (slip.validateBarcodeData() != null) {
+      return 'Fix the 1D barcode format error first.';
+    }
+    return null;
+  }
+
+  Future<void> _exportToDocuments() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final slip = _currentSlip;
+    final validationError = _validateBeforeOutput(slip);
+    if (validationError != null) {
+      setState(() {
+        _exportedToDocs = false;
+        _statusMessage = validationError;
+      });
+      return;
+    }
+
+    setState(() {
+      _isExportingDocs = true;
+      _statusMessage = null;
+    });
+
+    try {
+      final exporter =
+          widget.imageExporter ?? SlipImageExporter.captureZeroExifPng;
+      final pngBytes = await exporter(_slipBoundaryKey);
+      final docsService =
+          widget.documentsExporter ?? const LocalDocumentsExportService();
+      final result = await docsService.exportToDocuments(
+        slip: slip,
+        zeroExifPngBytes: pngBytes,
+        paperSize: _paperSize,
+      );
+      if (!mounted) return;
+      setState(() {
+        _isExportingDocs = false;
+        _exportedToDocs = result.status == ExportActionStatus.success;
+        _statusMessage = result.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isExportingDocs = false;
+        _exportedToDocs = false;
+        _statusMessage = 'Could not export slip to Device Documents.';
+      });
+    }
+  }
+
+  Future<void> _printEmergencySlip() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final slip = _currentSlip;
+    final validationError = _validateBeforeOutput(slip);
+    if (validationError != null) {
+      setState(() {
+        _printedSlip = false;
+        _statusMessage = validationError;
+      });
+      return;
+    }
+
+    setState(() {
+      _isPrinting = true;
+      _statusMessage = null;
+    });
+
+    try {
+      final docsService =
+          widget.documentsExporter ?? const LocalDocumentsExportService();
+      final result = await docsService.printEmergencySlip(
+        slip: slip,
+        paperSize: _paperSize,
+      );
+      if (!mounted) return;
+      setState(() {
+        _isPrinting = false;
+        _printedSlip = result.status == ExportActionStatus.success;
+        _statusMessage = result.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isPrinting = false;
+        _printedSlip = false;
+        _statusMessage = 'Could not print emergency slip.';
       });
     }
   }
@@ -315,6 +418,56 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                       compact: true,
                       onPressed: _openLockedAlbumGuide,
                     ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+
+                // FEATURE 3 ACTIONS: DOCUMENTS EXPORT (PDF + PNG) & NATIVE PRINT
+                Row(
+                  children: [
+                    Expanded(
+                      child: MonochromeButton(
+                        key: const Key('export_documents_button'),
+                        label: _isExportingDocs
+                            ? 'Exporting...'
+                            : 'Export Documents',
+                        isSelected: _exportedToDocs,
+                        onPressed:
+                            _isExportingDocs ? null : _exportToDocuments,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: MonochromeButton(
+                        key: const Key('print_slip_button'),
+                        label: _isPrinting
+                            ? 'Opening Print...'
+                            : 'Print (${_paperSize.label})',
+                        isSelected: _printedSlip,
+                        onPressed: _isPrinting ? null : _printEmergencySlip,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      'Paper size:',
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                    ...SlipPaperSize.values.map((size) {
+                      return MonochromeButton(
+                        key: Key('paper_size_${size.name}'),
+                        label: size.label,
+                        compact: true,
+                        isSelected: _paperSize == size,
+                        onPressed: () => setState(() => _paperSize = size),
+                      );
+                    }),
                   ],
                 ),
                 if (_statusMessage != null) ...[

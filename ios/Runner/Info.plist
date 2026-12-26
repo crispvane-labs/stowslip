@@ -10,6 +10,10 @@
 	<string>StowSlip</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>StowSlip saves your zero-metadata emergency QR and barcode slip image to Photos so you can access it offline or move it to your Hidden Album.</string>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
