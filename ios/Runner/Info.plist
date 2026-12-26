@@ -10,6 +10,8 @@
 	<string>StowSlip</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>StowSlip saves your zero-metadata emergency QR and barcode slip image to Photos so you can access it offline or move it to your Hidden Album.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>StowSlip uses Face ID or Touch ID to lock and unlock your encrypted local emergency slip vault on this device.</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

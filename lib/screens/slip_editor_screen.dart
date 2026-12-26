@@ -22,6 +22,10 @@ class SlipEditorScreen extends StatefulWidget {
     this.photosSaver,
     this.documentsExporter,
     this.imageExporter,
+    this.onSaveToVault,
+    this.loadedSlip,
+    this.loadedSlipRevision = 0,
+    this.showAppBar = true,
   });
 
   final ThemeMode themeMode;
@@ -29,6 +33,10 @@ class SlipEditorScreen extends StatefulWidget {
   final PhotosSaverService? photosSaver;
   final DocumentsExportService? documentsExporter;
   final Future<Uint8List> Function(GlobalKey boundaryKey)? imageExporter;
+  final Future<void> Function(EmergencySlip slip)? onSaveToVault;
+  final EmergencySlip? loadedSlip;
+  final int loadedSlipRevision;
+  final bool showAppBar;
 
   @override
   State<SlipEditorScreen> createState() => _SlipEditorScreenState();
@@ -61,6 +69,8 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
   bool _exportedToDocs = false;
   bool _isPrinting = false;
   bool _printedSlip = false;
+  bool _isSavingVault = false;
+  bool _savedToVault = false;
   String? _statusMessage;
 
   final GlobalKey _slipBoundaryKey = GlobalKey();
@@ -69,6 +79,33 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
   void initState() {
     super.initState();
     _expiryDate = DateTime(DateTime.now().year + 1, 12, 31);
+    if (widget.loadedSlip != null) {
+      _applyLoadedSlip(widget.loadedSlip!);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SlipEditorScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.loadedSlip != null &&
+        widget.loadedSlipRevision != oldWidget.loadedSlipRevision) {
+      _applyLoadedSlip(widget.loadedSlip!);
+    }
+  }
+
+  void _applyLoadedSlip(EmergencySlip slip) {
+    _inputMode = slip.inputMode;
+    _currency = slip.currency;
+    _dollarsController.text = slip.dollars.toString();
+    _centsController.text = slip.cents.toString().padLeft(2, '0');
+    _qrPayloadController.text = slip.qrPayload;
+    _barcodeController.text = slip.barcodeData;
+    _barcodeType = slip.barcodeType;
+    _pinController.text = slip.barcodePin;
+    _expiryDate = slip.expiryDate;
+    _category = slip.category;
+    _savedToVault = false;
+    _statusMessage = 'Loaded saved slip from encrypted vault into Editor.';
   }
 
   @override
@@ -273,6 +310,45 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
     }
   }
 
+  Future<void> _saveToVault() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final slip = _currentSlip;
+    final validationError = _validateBeforeOutput(slip);
+    if (validationError != null) {
+      setState(() {
+        _savedToVault = false;
+        _statusMessage = validationError;
+      });
+      return;
+    }
+
+    final callback = widget.onSaveToVault;
+    if (callback == null) return;
+
+    setState(() {
+      _isSavingVault = true;
+      _statusMessage = null;
+    });
+
+    try {
+      await callback(slip);
+      if (!mounted) return;
+      setState(() {
+        _isSavingVault = false;
+        _savedToVault = true;
+        _statusMessage =
+            'Saved slip to encrypted local vault (${slip.formattedPriceCaption}).';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isSavingVault = false;
+        _savedToVault = false;
+        _statusMessage = 'Could not save slip to encrypted local vault.';
+      });
+    }
+  }
+
   void _openLockedAlbumGuide() {
     showModalBottomSheet<void>(
       context: context,
@@ -365,40 +441,38 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
     final slip = _currentSlip;
     final fg = Theme.of(context).colorScheme.onSurface;
 
-    return KeyboardDismissWrapper(
-      child: Scaffold(
-        appBar: AppBar(
-          title: const Text('StowSlip'),
-          actions: [
-            Padding(
-              padding: const EdgeInsets.only(right: 12),
-              child: MonochromeButton(
-                label: 'Appearance',
-                compact: true,
-                onPressed: _openAppearanceSheet,
+    final bodyContent = SafeArea(
+      child: SingleChildScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // LIVE SINGLE-SCREEN SCROLLABLE SLIP PREVIEW
+            RepaintBoundary(
+              key: _slipBoundaryKey,
+              child: EmergencySlipCard(
+                slip: slip,
+                showPin: _showPin,
+                onTogglePin: () => setState(() => _showPin = !_showPin),
               ),
             ),
-          ],
-        ),
-        body: SafeArea(
-          child: SingleChildScrollView(
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // LIVE SINGLE-SCREEN SCROLLABLE SLIP PREVIEW
-                RepaintBoundary(
-                  key: _slipBoundaryKey,
-                  child: EmergencySlipCard(
-                    slip: slip,
-                    showPin: _showPin,
-                    onTogglePin: () => setState(() => _showPin = !_showPin),
-                  ),
-                ),
-                const SizedBox(height: 14),
+            const SizedBox(height: 14),
 
-                // FEATURE 2 ACTIONS: ZERO-EXIF SAVE TO PHOTOS + LOCKED ALBUM GUIDE
+            // FEATURE 4 ACTION: SAVE TO ENCRYPTED LOCAL VAULT
+            if (widget.onSaveToVault != null) ...[
+              MonochromeButton(
+                key: const Key('save_to_vault_button'),
+                label: _isSavingVault
+                    ? 'Encrypting & Saving...'
+                    : 'Save to Vault (Encrypted)',
+                isSelected: _savedToVault,
+                onPressed: _isSavingVault ? null : _saveToVault,
+              ),
+              const SizedBox(height: 10),
+            ],
+
+            // FEATURE 2 ACTIONS: ZERO-EXIF SAVE TO PHOTOS + LOCKED ALBUM GUIDE
                 Row(
                   children: [
                     Expanded(
@@ -737,7 +811,28 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
               ],
             ),
           ),
+        );
+
+    if (!widget.showAppBar) {
+      return KeyboardDismissWrapper(child: bodyContent);
+    }
+
+    return KeyboardDismissWrapper(
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('StowSlip'),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: MonochromeButton(
+                label: 'Appearance',
+                compact: true,
+                onPressed: _openAppearanceSheet,
+              ),
+            ),
+          ],
         ),
+        body: bodyContent,
       ),
     );
   }

@@ -1,0 +1,231 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'package:cryptography/cryptography.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
+import '../models/vault_slip_record.dart';
+
+/// User preferences persisted locally on-device with zero telemetry.
+///
+/// All keyboard shortcuts default to empty (`unassigned`) until the user
+/// explicitly clicks to assign a shortcut in Settings.
+class StowSlipSettings {
+  const StowSlipSettings({
+    this.themeMode = ThemeMode.system,
+    this.biometricVaultLock = true,
+    this.autoLockSeconds = 60,
+    this.shortcuts = const {
+      'new_slip': '',
+      'open_vault': '',
+      'save_photos': '',
+      'print_slip': '',
+      'open_help': '',
+    },
+  });
+
+  final ThemeMode themeMode;
+  final bool biometricVaultLock;
+  final int autoLockSeconds;
+  final Map<String, String> shortcuts;
+
+  StowSlipSettings copyWith({
+    ThemeMode? themeMode,
+    bool? biometricVaultLock,
+    int? autoLockSeconds,
+    Map<String, String>? shortcuts,
+  }) {
+    return StowSlipSettings(
+      themeMode: themeMode ?? this.themeMode,
+      biometricVaultLock: biometricVaultLock ?? this.biometricVaultLock,
+      autoLockSeconds: autoLockSeconds ?? this.autoLockSeconds,
+      shortcuts: shortcuts ?? this.shortcuts,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'themeMode': themeMode.name,
+      'biometricVaultLock': biometricVaultLock,
+      'autoLockSeconds': autoLockSeconds,
+      'shortcuts': shortcuts,
+    };
+  }
+
+  factory StowSlipSettings.fromJson(Map<String, dynamic> json) {
+    final mode = ThemeMode.values.firstWhere(
+      (e) => e.name == json['themeMode'],
+      orElse: () => ThemeMode.system,
+    );
+    final rawShortcuts = (json['shortcuts'] as Map?)?.map(
+      (k, v) => MapEntry(k.toString(), v.toString()),
+    );
+    return StowSlipSettings(
+      themeMode: mode,
+      biometricVaultLock: (json['biometricVaultLock'] as bool?) ?? true,
+      autoLockSeconds: (json['autoLockSeconds'] as num?)?.toInt() ?? 60,
+      shortcuts: rawShortcuts ?? const StowSlipSettings().shortcuts,
+    );
+  }
+}
+
+/// Abstract encrypted local vault + settings storage service.
+abstract class VaultStorageService {
+  Future<List<VaultSlipRecord>> loadSlips();
+
+  Future<void> saveSlips(List<VaultSlipRecord> slips);
+
+  Future<StowSlipSettings> loadSettings();
+
+  Future<void> saveSettings(StowSlipSettings settings);
+}
+
+/// Pure-Dart AES-256-GCM authenticated cipher helper for encrypting local vault
+/// payloads before writing to disk.
+class VaultCipher {
+  static final AesGcm _algorithm = AesGcm.with256bits();
+
+  static List<int> generateRandomKeyBytes() {
+    final rng = Random.secure();
+    return List<int>.generate(32, (_) => rng.nextInt(256));
+  }
+
+  static Future<String> encryptString(
+    String plaintext,
+    List<int> keyBytes,
+  ) async {
+    final secretKey = SecretKey(keyBytes);
+    final nonce = _algorithm.newNonce();
+    final secretBox = await _algorithm.encrypt(
+      utf8.encode(plaintext),
+      secretKey: secretKey,
+      nonce: nonce,
+    );
+    return jsonEncode({
+      'v': 1,
+      'n': base64Encode(secretBox.nonce),
+      'c': base64Encode(secretBox.cipherText),
+      'm': base64Encode(secretBox.mac.bytes),
+    });
+  }
+
+  static Future<String> decryptString(
+    String encodedEnvelope,
+    List<int> keyBytes,
+  ) async {
+    final decoded = jsonDecode(encodedEnvelope) as Map<String, dynamic>;
+    final secretBox = SecretBox(
+      base64Decode(decoded['c'] as String),
+      nonce: base64Decode(decoded['n'] as String),
+      mac: Mac(base64Decode(decoded['m'] as String)),
+    );
+    final clearBytes = await _algorithm.decrypt(
+      secretBox,
+      secretKey: SecretKey(keyBytes),
+    );
+    return utf8.decode(clearBytes);
+  }
+}
+
+/// Production on-device encrypted vault storage using Keychain/Keystore
+/// (`FlutterSecureStorage`) for the 256-bit AES-GCM key and an encrypted local
+/// file inside the app sandbox Documents directory.
+class EncryptedLocalVaultStorageService implements VaultStorageService {
+  EncryptedLocalVaultStorageService({FlutterSecureStorage? secureStorage})
+      : _secureStorage = secureStorage ?? const FlutterSecureStorage();
+
+  static const String _keyStorageKey = 'stowslip_aes256_vault_key_v1';
+  static const String _settingsStorageKey = 'stowslip_settings_v1';
+
+  final FlutterSecureStorage _secureStorage;
+
+  Future<List<int>> _getOrCreateMasterKey() async {
+    final existing = await _secureStorage.read(key: _keyStorageKey);
+    if (existing != null && existing.isNotEmpty) {
+      return base64Decode(existing);
+    }
+    final freshKey = VaultCipher.generateRandomKeyBytes();
+    await _secureStorage.write(
+      key: _keyStorageKey,
+      value: base64Encode(freshKey),
+    );
+    return freshKey;
+  }
+
+  Future<File> _vaultFile() async {
+    final dir = await getApplicationDocumentsDirectory();
+    return File('${dir.path}/stowslip_vault.enc');
+  }
+
+  @override
+  Future<List<VaultSlipRecord>> loadSlips() async {
+    final file = await _vaultFile();
+    if (!await file.exists()) return const [];
+    final raw = await file.readAsString();
+    if (raw.trim().isEmpty) return const [];
+    final key = await _getOrCreateMasterKey();
+    final plaintext = await VaultCipher.decryptString(raw, key);
+    final list = jsonDecode(plaintext) as List<dynamic>;
+    return list
+        .whereType<Map<String, dynamic>>()
+        .map(VaultSlipRecord.fromJson)
+        .toList();
+  }
+
+  @override
+  Future<void> saveSlips(List<VaultSlipRecord> slips) async {
+    final key = await _getOrCreateMasterKey();
+    final plaintext = jsonEncode(slips.map((s) => s.toJson()).toList());
+    final encrypted = await VaultCipher.encryptString(plaintext, key);
+    final file = await _vaultFile();
+    await file.writeAsString(encrypted, flush: true);
+  }
+
+  @override
+  Future<StowSlipSettings> loadSettings() async {
+    try {
+      final raw = await _secureStorage.read(key: _settingsStorageKey);
+      if (raw == null || raw.isEmpty) return const StowSlipSettings();
+      return StowSlipSettings.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    } catch (_) {
+      return const StowSlipSettings();
+    }
+  }
+
+  @override
+  Future<void> saveSettings(StowSlipSettings settings) async {
+    await _secureStorage.write(
+      key: _settingsStorageKey,
+      value: jsonEncode(settings.toJson()),
+    );
+  }
+}
+
+/// Deterministic in-memory vault storage for unit and widget tests.
+class InMemoryVaultStorageService implements VaultStorageService {
+  InMemoryVaultStorageService({
+    List<VaultSlipRecord>? initialSlips,
+    StowSlipSettings? initialSettings,
+  })  : _slips = List<VaultSlipRecord>.from(initialSlips ?? const []),
+        _settings = initialSettings ?? const StowSlipSettings();
+
+  List<VaultSlipRecord> _slips;
+  StowSlipSettings _settings;
+
+  @override
+  Future<List<VaultSlipRecord>> loadSlips() async => List.unmodifiable(_slips);
+
+  @override
+  Future<void> saveSlips(List<VaultSlipRecord> slips) async {
+    _slips = List<VaultSlipRecord>.from(slips);
+  }
+
+  @override
+  Future<StowSlipSettings> loadSettings() async => _settings;
+
+  @override
+  Future<void> saveSettings(StowSlipSettings settings) async {
+    _settings = settings;
+  }
+}
