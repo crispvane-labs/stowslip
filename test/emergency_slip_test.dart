@@ -121,11 +121,13 @@ void main() {
         standard: BankQrStandard.upi,
         payeeIdentifier: 'user@upi',
         payeeName: 'Emergency',
-        currency: au,
+        currency: CurrencyCountryOption.defaults
+            .firstWhere((c) => c.currencyCode == 'INR'),
         dollars: 20,
         cents: 25,
       );
       expect(upi, startsWith('upi://pay?pa=user%40upi'));
+      expect(upi, contains('cu=INR'));
       expect(upi, contains('am=20.25'));
     });
   });

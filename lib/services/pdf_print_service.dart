@@ -24,6 +24,25 @@ enum SlipPaperSize {
 /// Generates a crisp, monochrome, zero-PII vector PDF of an EmergencySlip
 /// suitable for home printing on A4 or US Letter paper with wallet cut lines.
 class PdfPrintService {
+  /// The built-in PDF fonts only cover Latin-1. A currency symbol outside it
+  /// (the euro or rupee sign) would otherwise be dropped from the printed
+  /// amount without warning, so it is spelled out instead.
+  static String printSafe(String text) {
+    final buf = StringBuffer();
+    for (final rune in text.runes) {
+      if (rune == 0x20AC) {
+        buf.write('EUR ');
+      } else if (rune == 0x20B9) {
+        buf.write('INR ');
+      } else if (rune <= 0xFF) {
+        buf.writeCharCode(rune);
+      } else {
+        buf.write('?');
+      }
+    }
+    return buf.toString();
+  }
+
   static Future<Uint8List> buildEmergencySlipPdf({
     required EmergencySlip slip,
     SlipPaperSize paperSize = SlipPaperSize.a4,
@@ -87,7 +106,7 @@ class PdfPrintService {
                   children: [
                     // 1. TOP: Price & currency country code
                     pw.Text(
-                      slip.formattedPriceCaption,
+                      printSafe(slip.formattedPriceCaption),
                       textAlign: pw.TextAlign.center,
                       style: pw.TextStyle(
                         fontSize: 18,
@@ -176,7 +195,7 @@ class PdfPrintService {
                       pw.SizedBox(height: 5),
                       // 5. DIRECTLY BELOW BARCODE: Human-readable barcode numbers
                       pw.Text(
-                        slip.formattedBarcodeNumber,
+                        printSafe(slip.formattedBarcodeNumber),
                         textAlign: pw.TextAlign.center,
                         style: pw.TextStyle(
                           font: pw.Font.courierBold(),
@@ -193,7 +212,7 @@ class PdfPrintService {
 
                     // 6. BOTTOM FOOTER: Info text ($X and Y cents) + emergency tag
                     pw.Text(
-                      slip.formattedPriceCaption,
+                      printSafe(slip.formattedPriceCaption),
                       textAlign: pw.TextAlign.center,
                       style: pw.TextStyle(
                         fontSize: 13,

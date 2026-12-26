@@ -14,8 +14,10 @@ void main() {
         () async {
       final tempDocs = await Directory.systemTemp.createTemp('stowslip_docs_');
       try {
+        final protector = KeyedVaultPayloadProtector(List<int>.filled(32, 7));
         final service = LocalDataDirectoryService(
           documentsDirectoryProvider: () async => tempDocs,
+          payloadProtector: protector,
         );
         final slip = EmergencySlip(
           inputMode: SlipInputMode.giftCard,
@@ -50,10 +52,15 @@ void main() {
           isTrue,
         );
 
-        final activeJson = jsonDecode(
-          File('${expectedDir.path}${Platform.pathSeparator}active_slip.json')
-              .readAsStringSync(),
-        ) as Map<String, dynamic>;
+        // Slip contents are written as an AES-256-GCM envelope, never in
+        // plaintext, and decrypt back to the original QR + barcode data.
+        final activeRaw = File(
+          '${expectedDir.path}${Platform.pathSeparator}active_slip.json',
+        ).readAsStringSync();
+        expect(activeRaw, isNot(contains('QR-EMERGENCY-9050')));
+        expect(activeRaw, isNot(contains('9312345678901')));
+        final activeJson = jsonDecode(await protector.unprotect(activeRaw))
+            as Map<String, dynamic>;
         expect(activeJson['qrPayload'], 'QR-EMERGENCY-9050');
         expect(activeJson['barcodeData'], '9312345678901');
 
@@ -77,6 +84,8 @@ void main() {
       try {
         final service = LocalDataDirectoryService(
           directoryPicker: () async => tempCloud.path,
+          payloadProtector:
+              KeyedVaultPayloadProtector(List<int>.filled(32, 9)),
         );
         final picked = await service.pickAlternateFolder();
         expect(picked, tempCloud.path);

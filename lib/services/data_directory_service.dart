@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/emergency_slip.dart';
 import '../models/vault_slip_record.dart';
+import 'vault_storage_service.dart';
 
 /// Result of picking or syncing the StowSlip data folder.
 enum FolderSyncStatus { synced, cancelled, failed }
@@ -36,8 +37,14 @@ abstract class DataDirectoryService {
   /// folder.
   Future<String?> pickAlternateFolder();
 
-  /// Writes all QR code, 1D barcode, active slip, and vault index data into
-  /// the active data folder (creating `exports/` alongside it).
+  /// Checks that [folderPath] can really be used as the data folder (it is a
+  /// file-system path and the app may create and write files in it). Returns
+  /// `null` when usable, otherwise a message explaining why it was rejected.
+  Future<String?> validateFolder(String folderPath);
+
+  /// Writes the active slip and the vault bundle into the active data folder
+  /// (creating `exports/` alongside it). Slip contents are always written
+  /// AES-256-GCM encrypted; they are never stored in plaintext.
   Future<FolderSyncResult> syncAllAppData({
     String? customFolderPath,
     required EmergencySlip? activeSlip,
@@ -49,10 +56,18 @@ class LocalDataDirectoryService implements DataDirectoryService {
   const LocalDataDirectoryService({
     this.documentsDirectoryProvider,
     this.directoryPicker,
+    this.payloadProtector,
   });
+
+  static const String activeSlipFileName = 'active_slip.json';
+  static const String allDataFileName = 'stowslip_all_data.json';
 
   final Future<Directory> Function()? documentsDirectoryProvider;
   final Future<String?> Function()? directoryPicker;
+
+  /// Encrypts slip contents before they are written. When absent, slip
+  /// contents are omitted from the folder rather than written in plaintext.
+  final VaultPayloadProtector? payloadProtector;
 
   @override
   Future<Directory> resolveDataDirectory({String? customFolderPath}) async {
@@ -90,6 +105,35 @@ class LocalDataDirectoryService implements DataDirectoryService {
   }
 
   @override
+  Future<String?> validateFolder(String folderPath) async {
+    final trimmed = folderPath.trim();
+    const unusable =
+        'StowSlip cannot write directly to that location. Choose a folder in '
+        'device storage (for example inside Documents). The current data '
+        'folder was kept.';
+    if (trimmed.isEmpty) return unusable;
+    // Android Storage Access Framework and other document providers hand back
+    // `content://` style URIs that are not file-system paths.
+    if (RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(trimmed)) {
+      return unusable;
+    }
+    try {
+      final dir = Directory(trimmed);
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      final probe = File(
+        '${dir.path}${Platform.pathSeparator}.stowslip_write_test',
+      );
+      await probe.writeAsString('ok', flush: true);
+      await probe.delete();
+      return null;
+    } catch (_) {
+      return unusable;
+    }
+  }
+
+  @override
   Future<FolderSyncResult> syncAllAppData({
     String? customFolderPath,
     required EmergencySlip? activeSlip,
@@ -107,8 +151,13 @@ class LocalDataDirectoryService implements DataDirectoryService {
         await exportsDir.create(recursive: true);
       }
 
-      // 1. Save active slip (QR code, 1D barcode, currency, price, expiry).
-      if (activeSlip != null) {
+      final protector = payloadProtector;
+
+      // 1. Save active slip (QR code, 1D barcode, currency, price, expiry),
+      //    encrypted. A leftover plaintext copy from an older version is
+      //    removed when no protector is available.
+      final activeFile = File('${dir.path}$sep$activeSlipFileName');
+      if (activeSlip != null && protector != null) {
         final now = DateTime.now();
         final activeRecord = VaultSlipRecord(
           id: 'active_offline_slip',
@@ -117,23 +166,34 @@ class LocalDataDirectoryService implements DataDirectoryService {
           createdAt: now,
           updatedAt: now,
         );
-        final activeFile = File('${dir.path}${sep}active_slip.json');
         await activeFile.writeAsString(
-          const JsonEncoder.withIndent('  ').convert(activeRecord.toJson()),
+          await protector.protect(jsonEncode(activeRecord.toJson())),
           flush: true,
         );
+      } else if (protector == null && await activeFile.exists()) {
+        final existing = await activeFile.readAsString();
+        if (!VaultCipher.isEnvelope(existing)) {
+          await activeFile.delete();
+        }
       }
 
-      // 2. Save complete QR + 1D barcode records & metadata bundle.
-      final bundle = {
-        'schemaVersion': 1,
+      // 2. Save the vault bundle. Only non-sensitive metadata is readable; all
+      //    slip records are stored inside an AES-256-GCM envelope.
+      final bundle = <String, dynamic>{
+        'schemaVersion': 2,
         'app': 'StowSlip',
         'folderName': DataDirectoryService.defaultFolderName,
         'syncedAt': DateTime.now().toUtc().toIso8601String(),
         'slipCount': vaultSlips.length,
-        'slips': vaultSlips.map((s) => s.toJson()).toList(),
+        'encryption': protector == null ? 'slips-omitted' : 'AES-256-GCM',
+        if (protector != null)
+          'slipsEncrypted': jsonDecode(
+            await protector.protect(
+              jsonEncode(vaultSlips.map((s) => s.toJson()).toList()),
+            ),
+          ),
       };
-      final dataFile = File('${dir.path}${sep}stowslip_all_data.json');
+      final dataFile = File('${dir.path}$sep$allDataFileName');
       await dataFile.writeAsString(
         const JsonEncoder.withIndent('  ').convert(bundle),
         flush: true,
@@ -144,7 +204,8 @@ class LocalDataDirectoryService implements DataDirectoryService {
           : 'Documents/${DataDirectoryService.defaultFolderName}';
       return FolderSyncResult(
         status: FolderSyncStatus.synced,
-        message: 'Synced all QR codes, barcodes, and app data to $label.',
+        message:
+            'Synced all QR codes, barcodes, and app data (encrypted) to $label.',
         folderPath: dir.path,
       );
     } catch (_) {
@@ -176,6 +237,12 @@ class InMemoryDataDirectoryService implements DataDirectoryService {
 
   @override
   Future<String?> pickAlternateFolder() async => pickedFolderPath;
+
+  /// Set to simulate a folder the app is not allowed to write to.
+  String? validationError;
+
+  @override
+  Future<String?> validateFolder(String folderPath) async => validationError;
 
   @override
   Future<FolderSyncResult> syncAllAppData({

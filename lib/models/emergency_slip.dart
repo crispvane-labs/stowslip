@@ -119,6 +119,12 @@ class CurrencyCountryOption {
       symbol: '\$',
       displayName: 'Singapore (SGD)',
     ),
+    CurrencyCountryOption(
+      countryCode: 'IN',
+      currencyCode: 'INR',
+      symbol: '₹',
+      displayName: 'India (INR)',
+    ),
   ];
 }
 

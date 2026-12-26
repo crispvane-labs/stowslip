@@ -232,29 +232,49 @@ class EmergencySlipCard extends StatelessWidget {
             ],
             if (slip.barcodePin.trim().isNotEmpty) ...[
               const SizedBox(height: 8),
-              GestureDetector(
+              Semantics(
+                container: true,
+                button: true,
+                label: showPin ? 'Hide card PIN' : 'Reveal card PIN',
                 onTap: onTogglePin,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: StowSlipTheme.pureWhite,
-                    border: Border.all(
-                      color: StowSlipTheme.pureBlack,
-                      width: 1.5,
+                child: FocusableActionDetector(
+                  enabled: onTogglePin != null,
+                  mouseCursor: SystemMouseCursors.click,
+                  actions: <Type, Action<Intent>>{
+                    ActivateIntent: CallbackAction<ActivateIntent>(
+                      onInvoke: (_) {
+                        onTogglePin?.call();
+                        return null;
+                      },
                     ),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    showPin
-                        ? 'PIN: ${slip.barcodePin.trim()} (Tap to hide)'
-                        : 'PIN: •••• (Tap to reveal)',
-                    style: const TextStyle(
-                      color: StowSlipTheme.pureBlack,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
+                  },
+                  child: GestureDetector(
+                    onTap: onTogglePin,
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      alignment: Alignment.center,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: StowSlipTheme.pureWhite,
+                        border: Border.all(
+                          color: StowSlipTheme.pureBlack,
+                          width: 1.5,
+                        ),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        showPin
+                            ? 'PIN: ${slip.barcodePin.trim()} (Tap to hide)'
+                            : 'PIN: •••• (Tap to reveal)',
+                        style: const TextStyle(
+                          color: StowSlipTheme.pureBlack,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                     ),
                   ),
                 ),

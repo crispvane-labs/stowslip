@@ -82,11 +82,18 @@ class HelpScreen extends StatefulWidget {
           'StowSlip processes 100% of slip generation, PNG metadata stripping, '
           'PDF creation, and AES-256-GCM vault encryption locally on your '
           'device.\n\n'
-          '- Zero cloud sync, zero analytics SDKs, zero ads, zero tracking.\n'
+          '- Zero direct cloud uploads, zero analytics SDKs, zero ads, and '
+          'zero network permissions in Release builds.\n'
           '- Vault encryption keys are stored strictly in iOS Keychain / '
-          'Android Keystore.\n'
+          'Android Keystore and never leave your device.\n'
+          '- Data saved to Documents/StowSlip_app_data (or a folder you select '
+          'via Choose Folder) is encrypted with AES-256-GCM before writing; '
+          'any cloud-drive replication is performed only by your OS or '
+          'selected drive app.\n'
+          '- Optional 4-digit PIN locks use salted PBKDF2-SHA256 with '
+          'persistent escalating lockout after 5 failed attempts.\n'
           '- Exported PNG images strip all EXIF, tEXt, iTXt, zTXt, and tIME '
-          'metadata chunks.\n'
+          'metadata chunks and automatically re-mask gift-card PINs.\n'
           '- Full Privacy Policy: https://crispvanelabs.com/stowslip/privacy',
     ),
     HelpTopic(

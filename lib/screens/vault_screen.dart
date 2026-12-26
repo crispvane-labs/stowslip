@@ -19,6 +19,9 @@ class VaultScreen extends StatefulWidget {
     required this.biometricLockEnabled,
     this.pinLockEnabled = false,
     this.storedPinHash,
+    this.pinAttemptState = PinAttemptState.none,
+    this.onPinAttemptStateChanged,
+    this.clock = DateTime.now,
     required this.authService,
     required this.onUnlockSuccess,
     required this.onLockNow,
@@ -31,6 +34,14 @@ class VaultScreen extends StatefulWidget {
   final bool biometricLockEnabled;
   final bool pinLockEnabled;
   final PinHashRecord? storedPinHash;
+
+  /// Persisted count of consecutive wrong PIN entries and any active lockout.
+  final PinAttemptState pinAttemptState;
+
+  /// Called (and awaited) whenever the attempt counter changes so the owner
+  /// can persist it; a restart must not reset the lockout.
+  final Future<void> Function(PinAttemptState next)? onPinAttemptStateChanged;
+  final DateTime Function() clock;
   final BiometricAuthService authService;
   final VoidCallback onUnlockSuccess;
   final VoidCallback onLockNow;
@@ -48,6 +59,20 @@ class _VaultScreenState extends State<VaultScreen> {
   bool _isVerifyingPin = false;
   String? _authError;
   String? _expandedSlipId;
+  late PinAttemptState _attempts = widget.pinAttemptState;
+
+  @override
+  void didUpdateWidget(covariant VaultScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.pinAttemptState != oldWidget.pinAttemptState) {
+      _attempts = widget.pinAttemptState;
+    }
+  }
+
+  Future<void> _setAttempts(PinAttemptState next) async {
+    _attempts = next;
+    await widget.onPinAttemptStateChanged?.call(next);
+  }
 
   @override
   void dispose() {
@@ -74,21 +99,56 @@ class _VaultScreenState extends State<VaultScreen> {
     final stored = widget.storedPinHash;
     if (stored == null) return;
 
+    final locked = PinAttemptLimiter.remainingLockout(
+      _attempts,
+      widget.clock(),
+    );
+    if (locked > Duration.zero) {
+      _pinController.clear();
+      setState(() {
+        _authError =
+            'Too many incorrect PIN attempts. Try again in '
+            '${PinAttemptLimiter.describe(locked)}.';
+      });
+      return;
+    }
+
     setState(() {
       _isVerifyingPin = true;
       _authError = null;
     });
 
+    // Count the attempt before checking it, so force-quitting the app during
+    // verification cannot be used to get unlimited guesses.
+    final previous = _attempts;
+    final charged = PinAttemptLimiter.registerFailure(previous, widget.clock());
+    await _setAttempts(charged);
+
     final ok = await PinLockService.verifyPin(
       candidatePin: candidate,
       storedRecord: stored,
     );
+    if (ok) {
+      await _setAttempts(PinAttemptState.none);
+    }
 
     if (!mounted) return;
     _pinController.clear();
+    final nowLocked = PinAttemptLimiter.remainingLockout(
+      charged,
+      widget.clock(),
+    );
     setState(() {
       _isVerifyingPin = false;
-      _authError = ok ? null : 'Incorrect 4-digit PIN. Please try again.';
+      if (ok) {
+        _authError = null;
+      } else if (nowLocked > Duration.zero) {
+        _authError =
+            'Incorrect 4-digit PIN. PIN entry is locked for '
+            '${PinAttemptLimiter.describe(nowLocked)}.';
+      } else {
+        _authError = 'Incorrect 4-digit PIN. Please try again.';
+      }
     });
 
     if (ok) {
@@ -203,13 +263,15 @@ class _VaultScreenState extends State<VaultScreen> {
                   ],
                   if (_authError != null) ...[
                     const SizedBox(height: 14),
-                    Text(
-                      _authError!,
-                      key: const Key('vault_auth_error'),
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        _authError!,
+                        key: const Key('vault_auth_error'),
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
                     ),
                   ],
                 ],

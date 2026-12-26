@@ -25,6 +25,7 @@ class SettingsScreen extends StatelessWidget {
     this.onSyncDataFolderNow,
     this.onResetDataFolder,
     this.folderSyncStatusMessage,
+    this.lockStatusMessage,
   });
 
   final StowSlipSettings settings;
@@ -36,6 +37,9 @@ class SettingsScreen extends StatelessWidget {
   final Future<void> Function()? onSyncDataFolderNow;
   final Future<void> Function()? onResetDataFolder;
   final String? folderSyncStatusMessage;
+
+  /// Shown when a lock change was refused because the vault is still locked.
+  final String? lockStatusMessage;
 
   static const Map<String, String> _shortcutLabels = {
     'new_slip': 'Create New Emergency Slip',
@@ -277,6 +281,25 @@ class SettingsScreen extends StatelessWidget {
                   ),
               ],
             ),
+            if (lockStatusMessage != null) ...[
+              const SizedBox(height: 10),
+              Semantics(
+                liveRegion: true,
+                child: Container(
+                  key: const Key('settings_lock_status_banner'),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: fg, width: 1.5),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    lockStatusMessage!,
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+            ],
             if (settings.hasAnyVaultLock) ...[
               const SizedBox(height: 14),
               Text(
@@ -379,11 +402,13 @@ class SettingsScreen extends StatelessWidget {
                   border: Border.all(color: fg, width: 1.5),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Text(
-                  folderSyncStatusMessage!,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    folderSyncStatusMessage!,
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
                 ),
               ),
             ],

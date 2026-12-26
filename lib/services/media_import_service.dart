@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:image_picker/image_picker.dart';
 import 'code_scanner_service.dart';
 
@@ -42,9 +45,8 @@ class DeviceMediaImportService implements MediaImportService {
 
   @override
   Future<MediaImportResult> importAndDecode(CardImportSource source) async {
+    String? filePath;
     try {
-      String? filePath;
-
       switch (source) {
         case CardImportSource.cameraPhoto:
           final photo = await _imagePicker.pickImage(
@@ -117,6 +119,51 @@ class DeviceMediaImportService implements MediaImportService {
             'Could not access ${source.label}. Check Camera, Photos, or Files '
             'permissions in device Settings and try again.',
       );
+    } finally {
+      await _discardPickerCopy(filePath);
     }
+  }
+
+  /// On Android and iOS the system pickers hand the app a private *copy* of
+  /// the chosen card photo inside the app cache. That copy shows a redeemable
+  /// code in clear, so it is removed as soon as it has been decoded.
+  static Future<void> _discardPickerCopy(String? filePath) async {
+    if (filePath == null || !(Platform.isAndroid || Platform.isIOS)) return;
+    try {
+      final tempDir = await getTemporaryDirectory();
+      await deleteIfInside(filePath, [tempDir.path]);
+    } catch (_) {
+      // Best effort: the OS clears its cache directory on its own schedule.
+    }
+  }
+
+  /// Deletes [filePath] only when it lies inside one of [roots]. The user's
+  /// original image, anywhere else on the device, is never touched.
+  static Future<bool> deleteIfInside(
+    String filePath,
+    List<String> roots,
+  ) async {
+    final file = File(filePath).absolute;
+    final target = _normalise(file.path);
+    for (final root in roots) {
+      if (root.trim().isEmpty) continue;
+      final base = _normalise(Directory(root).absolute.path);
+      if (target.startsWith('$base/') && !target.contains('/../')) {
+        if (await file.exists()) {
+          await file.delete();
+          return true;
+        }
+        return false;
+      }
+    }
+    return false;
+  }
+
+  static String _normalise(String path) {
+    var p = path.replaceAll('\\', '/');
+    while (p.length > 1 && p.endsWith('/')) {
+      p = p.substring(0, p.length - 1);
+    }
+    return p;
   }
 }

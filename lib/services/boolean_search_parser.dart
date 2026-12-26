@@ -16,8 +16,15 @@ class BooleanSearchQuery {
   final _SearchNode? _root;
   final String rawQuery;
 
+  /// Longest query that is parsed. Bounds parser recursion depth and matching
+  /// cost for pasted or malicious input; anything beyond it is ignored.
+  static const int maxQueryLength = 512;
+
   static BooleanSearchQuery parse(String query) {
-    final trimmed = query.trim();
+    var trimmed = query.trim();
+    if (trimmed.length > maxQueryLength) {
+      trimmed = trimmed.substring(0, maxQueryLength);
+    }
     if (trimmed.isEmpty) {
       return BooleanSearchQuery._(null, '');
     }
@@ -216,13 +223,13 @@ class _NearNode implements _SearchNode {
 
   @override
   bool evaluate(_SearchDocument doc) {
-    final leftRegex = _wildcardToWordRegex(leftPattern);
-    final rightRegex = _wildcardToWordRegex(rightPattern);
+    final left = _WildcardPattern(leftPattern);
+    final right = _WildcardPattern(rightPattern);
     final leftPositions = <int>[];
     final rightPositions = <int>[];
     for (var i = 0; i < doc.words.length; i++) {
-      if (leftRegex.hasMatch(doc.words[i])) leftPositions.add(i);
-      if (rightRegex.hasMatch(doc.words[i])) rightPositions.add(i);
+      if (left.matchesWhole(doc.words[i])) leftPositions.add(i);
+      if (right.matchesWhole(doc.words[i])) rightPositions.add(i);
     }
     for (final lp in leftPositions) {
       for (final rp in rightPositions) {
@@ -248,12 +255,19 @@ class _TermNode implements _SearchNode {
 
   @override
   bool evaluate(_SearchDocument doc) {
-    final targetText = fieldName != null
-        ? (doc.lowerFields[fieldName!] ?? '')
+    // `word:word` is only a field qualifier when the document actually has
+    // that field. Otherwise (for example a pasted `upi://pay` link or a
+    // `12:30` time) the whole token is searched as ordinary text.
+    final field = fieldName;
+    final isFieldSearch = field != null && doc.lowerFields.containsKey(field);
+    final targetText = isFieldSearch
+        ? doc.lowerFields[field]!
         : doc.lowerFullText;
     if (targetText.isEmpty) return false;
 
-    final needle = pattern.toLowerCase();
+    final needle =
+        (isFieldSearch || field == null ? pattern : '$field:$pattern')
+            .toLowerCase();
     if (isPhrase) {
       return targetText.contains(needle);
     }
@@ -261,45 +275,93 @@ class _TermNode implements _SearchNode {
     final hasWildcard =
         needle.contains('*') || needle.contains('?') || needle.contains('#');
     if (hasWildcard) {
-      final wordRegex = _wildcardToWordRegex(needle);
-      final targetWords = fieldName != null
+      final glob = _WildcardPattern(needle);
+      final targetWords = isFieldSearch
           ? _SearchDocument._extractWords(targetText)
           : doc.words;
-      if (targetWords.any(wordRegex.hasMatch)) return true;
+      if (targetWords.any(glob.matchesWhole)) return true;
       // Also allow wildcard matching across punctuation-rich field values
       // (such as dates or barcode numbers).
-      return _wildcardToSubstringRegex(needle).hasMatch(targetText);
+      return glob.matchesAnywhere(targetText);
     }
 
     return targetText.contains(needle);
   }
 }
 
-RegExp _wildcardToWordRegex(String pattern) {
-  final escaped = _wildcardToRegexBody(pattern.toLowerCase());
-  return RegExp('^$escaped\$');
-}
+/// Linear-time matcher for the `*`, `?` and `#` search wildcards.
+///
+/// The pattern is run as a small state machine over the text (one pass, at
+/// most `pattern.length` live states), so matching cost is bounded by
+/// `text.length * pattern.length`. A backtracking regular expression built
+/// from the same pattern could take minutes on a query such as
+/// `a*a*a*a*a*a*a*a*b`, freezing the app.
+class _WildcardPattern {
+  _WildcardPattern(String pattern) : _pattern = pattern.toLowerCase();
 
-RegExp _wildcardToSubstringRegex(String pattern) {
-  final escaped = _wildcardToRegexBody(pattern.toLowerCase());
-  return RegExp(escaped);
-}
+  final String _pattern;
 
-String _wildcardToRegexBody(String pattern) {
-  final buf = StringBuffer();
-  for (var i = 0; i < pattern.length; i++) {
-    final ch = pattern[i];
-    if (ch == '*') {
-      buf.write('[a-z0-9_-]*');
-    } else if (ch == '?') {
-      buf.write('[a-z0-9_-]');
-    } else if (ch == '#') {
-      buf.write('[a-z0-9_-]?');
-    } else {
-      buf.write(RegExp.escape(ch));
+  static const int _star = 0x2A; // *
+  static const int _one = 0x3F; // ?
+  static const int _optional = 0x23; // #
+
+  /// Wildcards only stand for word characters: a-z, 0-9, `_` and `-`.
+  static bool _isWordChar(int c) =>
+      (c >= 0x61 && c <= 0x7A) ||
+      (c >= 0x30 && c <= 0x39) ||
+      c == 0x5F ||
+      c == 0x2D;
+
+  /// Adds [state] plus every state reachable from it without consuming input.
+  void _addState(List<bool> states, int state) {
+    var i = state;
+    while (true) {
+      if (states[i]) return;
+      states[i] = true;
+      if (i >= _pattern.length) return;
+      final c = _pattern.codeUnitAt(i);
+      if (c != _star && c != _optional) return;
+      i++;
     }
   }
-  return buf.toString();
+
+  /// True if the whole of [text] matches the pattern.
+  bool matchesWhole(String text) => _run(text, anchoredStart: true) == 1;
+
+  /// True if any substring of [text] matches the pattern.
+  bool matchesAnywhere(String text) => _run(text, anchoredStart: false) >= 1;
+
+  /// Returns 1 if the pattern is fully matched exactly at the end of [text],
+  /// 2 if it was matched earlier (only reported when not anchored), else 0.
+  int _run(String text, {required bool anchoredStart}) {
+    final n = _pattern.length;
+    var current = List<bool>.filled(n + 1, false);
+    _addState(current, 0);
+    if (!anchoredStart && current[n]) return 2;
+
+    for (var t = 0; t < text.length; t++) {
+      final ch = text.codeUnitAt(t);
+      final wordChar = _isWordChar(ch);
+      final next = List<bool>.filled(n + 1, false);
+      for (var i = 0; i < n; i++) {
+        if (!current[i]) continue;
+        final c = _pattern.codeUnitAt(i);
+        if (c == _star) {
+          if (wordChar) _addState(next, i);
+        } else if (c == _one || c == _optional) {
+          if (wordChar) _addState(next, i + 1);
+        } else if (c == ch) {
+          _addState(next, i + 1);
+        }
+      }
+      if (!anchoredStart) {
+        _addState(next, 0);
+        if (next[n]) return 2;
+      }
+      current = next;
+    }
+    return current[n] ? 1 : 0;
+  }
 }
 
 class _Parser {

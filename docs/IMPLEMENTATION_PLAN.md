@@ -138,20 +138,37 @@ Each feature below is implemented, tested automatically, and handed to you with 
 
 ---
 
-### Feature 5 — Camera Live Scan, Photo/Documents/Google Drive Import & Auto Barcode-to-Dual-Code Conversion
-
-#### [NEW] `lib/services/code_scanner_service.dart`, `lib/services/media_import_service.dart`, `lib/screens/camera_scanner_screen.dart`
-* **Live Camera Scanning:** Dedicated monochrome camera scanner screen allowing users to live-scan a physical gift card's **1D barcode** or a physical printed **QR code** and immediately convert/add it into StowSlip as a digital slip.
-* **Camera Photo Capture & Multi-Source Image/File Import:** Allow users to take a photo of a physical gift card barcode/QR using the camera, or import an existing photo/document from:
-  1. **Device Photos Album** (OS Photo Picker — zero broad library access required),
-  2. **Device Documents / Files Folder** (iOS Files / Android Storage Access Framework), and
-  3. **Google Drive Folder** (accessed cleanly via the native iOS Files / Android SAF document provider with zero Google OAuth secrets or server-side PII).
-  Decode the QR code and/or 1D barcode from the imported image on-device and populate the digital slip automatically.
-* **Typed Barcode Auto-Conversion to Both QR Code & 1D Barcode:** Whenever the user types a barcode number directly into the app, provide an automatic sync/conversion mode that populates **both** the **QR code** and the **1D barcode** simultaneously (with human-readable barcode numbers displayed directly below the 1D barcode).
+### Feature 5 — Camera Live Scan, Photo/Documents/Google Drive Import & Auto Barcode-to-Dual-Code Conversion (`DONE` — `checkpoint-f5`)
+* `lib/services/code_scanner_service.dart`, `lib/services/media_import_service.dart`, `lib/screens/camera_scanner_screen.dart`.
 
 ---
 
-### Phase 3–5 — Hardening, Cross-AI Audit, Beta & Release Pipeline (Post-Feature 4)
+### Feature 6 — Optional 4-Digit PBKDF2 PIN Code Lock (`DONE` — `checkpoint-f6`)
+* `lib/services/pin_lock_service.dart`: salted PBKDF2-HMAC-SHA256 (`100,000` iterations, constant-time compare, persistent escalating lockout after 5 failed attempts), Settings PIN setup/change/remove, and Vault unlock alongside or instead of biometrics.
+
+---
+
+### Feature 7 — macOS & Windows Laptop Webcam Support (`DONE` — `checkpoint-f7`)
+* `lib/services/desktop_webcam_service.dart`, `macos/`, `windows/`, App Sandbox camera/file/print entitlements, live webcam alignment guide, and desktop **`Take Card Photo`** webcam shutter capture.
+
+---
+
+### Feature 8 — 100% Air-Gapped Offline Mode & Full-Screen Scan View (`DONE` — `checkpoint-f8`)
+* `lib/services/offline_cache_service.dart`, `lib/screens/fullscreen_slip_screen.dart`, zero-network automated enforcement across `lib/`, Android Release manifest, and macOS Release entitlements.
+
+---
+
+### Feature 9 — Default `Documents/StowSlip_app_data` & `Choose Folder` Cloud-Drive Sync (`DONE` — `checkpoint-f9`)
+* `lib/services/data_directory_service.dart`: AES-256-GCM encrypted `StowSlip_app_data` default storage + native OS `Choose Folder` picker for alternate local folders or mounted Google Drive, iCloud Drive, Dropbox, and OneDrive folders.
+
+---
+
+### Phase 3 — 4-Way Cross-AI Adversarial Audit Triage & Hardening (`DONE` — `checkpoint-phase3-4way-triaged`)
+* Triaged independent audits from **Claude Code**, **GitHub Copilot**, and **Grok Build**: stripped merged Android `INTERNET`/`ACCESS_NETWORK_STATE` and ML Kit `datatransport` components in Release, disabled Android backup/cleartext, encrypted `StowSlip_app_data` & offline cache with AES-256-GCM, added persistent PIN attempt lockout, blocked Settings lock-weakening while locked, fixed macOS Keychain `-34018` fallback, replaced Boolean wildcard regex with linear-time matcher, fixed PDF `€`/`₹` and SEPA/UPI currency guards, added WCAG 2.2 AA focus rings & live regions, and added external `key.properties` Release signing support (`84/84` automated tests passing).
+
+---
+
+### Phase 4–5 — Beta & Store Release Pipeline (Post-Audit)
 
 * **Phase 3:** OWASP MASVS v2.1 audit, CycloneDX SBOM, `audit_project.py --target github --strict` + `--target android` + `--target ios`, and source-only 3-way Cross-AI audit packets (Claude Code, Grok Build, GitHub Copilot).
 * **Phase 4 (`[Touch ID required]`):** Private GitHub Enterprise (`crispvane-labs/stowslip`) RC backup, Apple TestFlight (`\$0` wave → `~\$100–\$200` 5 NDA testers), Google Play Closed Testing (`16–20` testers × `14` days).

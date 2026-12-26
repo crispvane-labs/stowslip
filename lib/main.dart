@@ -81,9 +81,12 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
   late StowSlipSettings _settings;
   List<VaultSlipRecord> _vaultSlips = const [];
   PinHashRecord? _pinHash;
+  PinAttemptState _pinAttempts = PinAttemptState.none;
   bool _vaultLocked = true;
   DateTime? _backgroundedAt;
   String? _folderSyncStatusMessage;
+  String? _lockStatusMessage;
+  String? _editorNotice;
 
   EmergencySlip? _loadedSlip;
   EmergencySlip? _latestActiveSlip;
@@ -96,10 +99,22 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
     _settings = StowSlipSettings(
       themeMode: widget.initialThemeMode ?? ThemeMode.system,
     );
+    // One Keychain / Keystore backed AES-256-GCM key protects every file that
+    // holds slip contents: the vault, the active-slip cache, and the bundle
+    // written to the data folder (which may be a cloud-drive folder).
+    final VaultPayloadProtector? protector =
+        (widget.vaultStorage == null ||
+            widget.offlineCache == null ||
+            widget.dataDirectoryService == null)
+        ? SecureStorageVaultProtector()
+        : null;
     _dataDirectoryService =
-        widget.dataDirectoryService ?? const LocalDataDirectoryService();
-    _vaultStorage = widget.vaultStorage ??
+        widget.dataDirectoryService ??
+        LocalDataDirectoryService(payloadProtector: protector);
+    _vaultStorage =
+        widget.vaultStorage ??
         EncryptedLocalVaultStorageService(
+          protector: protector,
           customFolderPathProvider: () => _settings.customDataDirectoryPath,
           dataDirectoryService: _dataDirectoryService,
         );
@@ -107,6 +122,7 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
         LocalOfflineCacheService(
           customFolderPathProvider: () => _settings.customDataDirectoryPath,
           dataDirectoryService: _dataDirectoryService,
+          payloadProtector: protector,
         );
     _documentsExporter = widget.documentsExporter ??
         LocalDocumentsExportService(
@@ -145,21 +161,43 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
   }
 
   Future<void> _loadPersistedState() async {
+    // Each item is loaded independently: an unreadable vault file must never
+    // discard the saved settings or silently drop the PIN lock.
+    var loadedSettings = const StowSlipSettings();
+    var settingsLoaded = false;
     try {
-      final loadedSettings = await _vaultStorage.loadSettings();
-      final loadedSlips = await _vaultStorage.loadSlips();
-      final loadedPin = await _vaultStorage.loadPinHash();
-      if (!mounted) return;
-      setState(() {
+      loadedSettings = await _vaultStorage.loadSettings();
+      settingsLoaded = true;
+    } catch (_) {
+      // Keep safe locked defaults if local storage is unavailable.
+    }
+    PinHashRecord? loadedPin;
+    var loadedAttempts = PinAttemptState.none;
+    try {
+      loadedPin = await _vaultStorage.loadPinHash();
+      loadedAttempts = await _vaultStorage.loadPinAttemptState();
+    } catch (_) {
+      // A PIN lock without a readable hash falls back to the biometric gate.
+    }
+    if (!mounted) return;
+    setState(() {
+      if (settingsLoaded) {
         _settings = widget.initialThemeMode != null
             ? loadedSettings.copyWith(themeMode: widget.initialThemeMode)
             : loadedSettings;
-        _vaultSlips = loadedSlips;
-        _pinHash = loadedPin;
-        _vaultLocked = _settings.hasAnyVaultLock;
-      });
+      }
+      _pinHash = loadedPin;
+      _pinAttempts = loadedAttempts;
+      _vaultLocked = _settings.hasAnyVaultLock;
+    });
+
+    try {
+      final loadedSlips = await _vaultStorage.loadSlips();
+      if (!mounted) return;
+      setState(() => _vaultSlips = loadedSlips);
     } catch (_) {
-      // Keep safe monochrome defaults if local storage is unavailable.
+      // The unreadable vault file is preserved on disk by the storage layer
+      // before anything new is written over it.
     }
 
     try {
@@ -174,11 +212,61 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
     } catch (_) {
       // Non-fatal if offline cache path is unavailable in test bindings.
     }
+
+    // Re-write the data folder so any plaintext files left by StowSlip 1.0.0
+    // are replaced by encrypted ones without waiting for the next save.
+    try {
+      await _dataDirectoryService.syncAllAppData(
+        customFolderPath: _settings.customDataDirectoryPath,
+        activeSlip: _loadedSlip,
+        vaultSlips: _vaultSlips,
+      );
+    } catch (_) {
+      // Non-fatal: retried on the next vault save or manual sync.
+    }
+  }
+
+  /// True while a lock is configured and the vault has not been unlocked.
+  bool get _lockEngaged => _settings.hasAnyVaultLock && _vaultLocked;
+
+  /// A locked vault must not be unlockable by simply switching its locks off.
+  /// Weakening changes are refused until the user has authenticated, unless
+  /// the only lock is the device lock and the device has none configured (in
+  /// which case there is nothing an attacker could be bypassing).
+  Future<bool> _mayWeakenLock() async {
+    if (!_lockEngaged) return true;
+    final pinActive = _settings.pinLockEnabled && _pinHash != null;
+    if (!pinActive) {
+      try {
+        if (!await _biometricAuth.isBiometricOrDeviceAuthSupported()) {
+          return true;
+        }
+      } catch (_) {
+        // Fall through and refuse.
+      }
+    }
+    if (mounted) {
+      setState(() {
+        _lockStatusMessage =
+            'Unlock the vault in the Vault tab before changing or turning off '
+            'its lock.';
+      });
+    }
+    return false;
+  }
+
+  static bool _weakensLock(StowSlipSettings from, StowSlipSettings to) {
+    return (from.biometricVaultLock && !to.biometricVaultLock) ||
+        (from.pinLockEnabled && !to.pinLockEnabled) ||
+        to.autoLockSeconds > from.autoLockSeconds;
   }
 
   Future<void> _updateSettings(StowSlipSettings next) async {
+    if (_weakensLock(_settings, next) && !await _mayWeakenLock()) return;
+    if (!mounted) return;
     setState(() {
       _settings = next;
+      _lockStatusMessage = null;
       if (!next.hasAnyVaultLock) {
         _vaultLocked = false;
       }
@@ -191,36 +279,60 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
   }
 
   Future<void> _setPinCode(String pin) async {
+    // Setting or replacing the PIN while locked would let anyone holding the
+    // device choose their own PIN and unlock with it.
+    if (!await _mayWeakenLock()) return;
     final hashRecord = await PinLockService.hashPin(
       pin,
       iterations: widget.pinHashIterations,
     );
     await _vaultStorage.savePinHash(hashRecord);
+    await _vaultStorage.savePinAttemptState(PinAttemptState.none);
     final updatedSettings = _settings.copyWith(pinLockEnabled: true);
     await _vaultStorage.saveSettings(updatedSettings);
     if (!mounted) return;
     setState(() {
       _pinHash = hashRecord;
+      _pinAttempts = PinAttemptState.none;
       _settings = updatedSettings;
+      _lockStatusMessage = null;
     });
   }
 
   Future<void> _removePinCode() async {
+    if (!await _mayWeakenLock()) return;
     await _vaultStorage.clearPinHash();
+    await _vaultStorage.savePinAttemptState(PinAttemptState.none);
     final updatedSettings = _settings.copyWith(pinLockEnabled: false);
     await _vaultStorage.saveSettings(updatedSettings);
     if (!mounted) return;
     setState(() {
       _pinHash = null;
+      _pinAttempts = PinAttemptState.none;
       _settings = updatedSettings;
+      _lockStatusMessage = null;
       if (!updatedSettings.hasAnyVaultLock) {
         _vaultLocked = false;
       }
     });
   }
 
+  Future<void> _recordPinAttempts(PinAttemptState next) async {
+    if (mounted) setState(() => _pinAttempts = next);
+    try {
+      await _vaultStorage.savePinAttemptState(next);
+    } catch (_) {
+      // The in-memory counter still throttles this session.
+    }
+  }
+
   Future<void> _chooseDataFolder() async {
-    final chosen = await _dataDirectoryService.pickAlternateFolder();
+    String? chosen;
+    try {
+      chosen = await _dataDirectoryService.pickAlternateFolder();
+    } catch (_) {
+      chosen = null;
+    }
     if (!mounted) return;
     if (chosen == null || chosen.trim().isEmpty) {
       setState(() {
@@ -229,16 +341,46 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
       return;
     }
 
-    final nextSettings = _settings.copyWith(
-      customDataDirectoryPath: chosen.trim(),
-    );
-    await _updateSettings(nextSettings);
-    await _syncDataFolderNow();
+    // Never adopt a folder the app cannot actually write to: every later
+    // vault read and save would fail.
+    final problem = await _dataDirectoryService.validateFolder(chosen.trim());
+    if (!mounted) return;
+    if (problem != null) {
+      setState(() => _folderSyncStatusMessage = problem);
+      return;
+    }
+
+    await _switchDataFolder(chosen.trim());
   }
 
-  Future<void> _resetDataFolderToDefault() async {
-    final nextSettings = _settings.copyWith(customDataDirectoryPath: '');
-    await _updateSettings(nextSettings);
+  Future<void> _resetDataFolderToDefault() => _switchDataFolder('');
+
+  /// Points the app at a new data folder and carries the vault across, so the
+  /// saved slips are not left behind in the previous folder.
+  Future<void> _switchDataFolder(String folderPath) async {
+    await _updateSettings(
+      _settings.copyWith(customDataDirectoryPath: folderPath),
+    );
+    try {
+      var merged = _vaultSlips;
+      try {
+        final existing = await _vaultStorage.loadSlips();
+        final knownIds = _vaultSlips.map((r) => r.id).toSet();
+        merged = [
+          ..._vaultSlips,
+          ...existing.where((r) => !knownIds.contains(r.id)),
+        ];
+      } catch (_) {
+        // An unreadable vault already in that folder is kept as a backup copy
+        // by the storage layer when the current vault is written.
+      }
+      if (merged.isNotEmpty) {
+        await _vaultStorage.saveSlips(merged);
+      }
+      if (mounted) setState(() => _vaultSlips = merged);
+    } catch (_) {
+      // Reported through the sync status below.
+    }
     await _syncDataFolderNow();
   }
 
@@ -287,6 +429,8 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
   void _openVaultSlipInEditor(VaultSlipRecord record) {
     setState(() {
       _loadedSlip = record.slip;
+      _latestActiveSlip = record.slip;
+      _editorNotice = 'Loaded saved slip from encrypted vault into Editor.';
       _loadedSlipRevision++;
       _activeSection = StowSlipSection.editor;
     });
@@ -309,9 +453,13 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
           onSaveToVault: _saveSlipToVault,
           onSlipChanged: (slip) {
             _latestActiveSlip = slip;
+            _editorNotice = null;
             _offlineCache.saveLastActiveSlip(slip);
           },
-          loadedSlip: _loadedSlip,
+          // The editor is rebuilt whenever the user changes tab, so hand back
+          // the slip as last edited rather than the one originally loaded.
+          loadedSlip: _latestActiveSlip ?? _loadedSlip,
+          loadedSlipNotice: _editorNotice,
           loadedSlipRevision: _loadedSlipRevision,
           showAppBar: false,
         );
@@ -328,6 +476,7 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
           onSyncDataFolderNow: _syncDataFolderNow,
           onResetDataFolder: _resetDataFolderToDefault,
           folderSyncStatusMessage: _folderSyncStatusMessage,
+          lockStatusMessage: _lockStatusMessage,
         );
       case StowSlipSection.vault:
         return VaultScreen(
@@ -336,6 +485,8 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
           biometricLockEnabled: _settings.biometricVaultLock,
           pinLockEnabled: _settings.pinLockEnabled,
           storedPinHash: _pinHash,
+          pinAttemptState: _pinAttempts,
+          onPinAttemptStateChanged: _recordPinAttempts,
           authService: _biometricAuth,
           onUnlockSuccess: () => setState(() => _vaultLocked = false),
           onLockNow: () => setState(() => _vaultLocked = true),
@@ -380,7 +531,10 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
                               isSelected: _activeSection == section,
                               onPressed: () {
                                 FocusManager.instance.primaryFocus?.unfocus();
-                                setState(() => _activeSection = section);
+                                setState(() {
+                                  _activeSection = section;
+                                  _lockStatusMessage = null;
+                                });
                               },
                             ),
                           );

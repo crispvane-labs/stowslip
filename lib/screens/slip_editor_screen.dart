@@ -34,6 +34,7 @@ class SlipEditorScreen extends StatefulWidget {
     this.onSaveToVault,
     this.onSlipChanged,
     this.loadedSlip,
+    this.loadedSlipNotice = defaultLoadedSlipNotice,
     this.loadedSlipRevision = 0,
     this.showAppBar = true,
   });
@@ -50,7 +51,14 @@ class SlipEditorScreen extends StatefulWidget {
   final bool? isDesktopOverride;
   final Future<void> Function(EmergencySlip slip)? onSaveToVault;
   final ValueChanged<EmergencySlip>? onSlipChanged;
+  static const String defaultLoadedSlipNotice =
+      'Loaded saved slip from encrypted vault into Editor.';
+
   final EmergencySlip? loadedSlip;
+
+  /// Status text shown when [loadedSlip] is applied; null shows nothing (used
+  /// when the editor is only restoring the slip the user was already editing).
+  final String? loadedSlipNotice;
   final int loadedSlipRevision;
   final bool showAppBar;
 
@@ -112,7 +120,12 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
   }
 
   void _applyLoadedSlip(EmergencySlip slip) {
-    _inputMode = slip.inputMode;
+    // A saved slip stores the finished QR payload, not the payee fields it was
+    // built from. Re-opening it in Bank Transfer mode would rebuild the QR from
+    // empty fields and silently blank it, so keep the exact payload instead.
+    _inputMode = slip.inputMode == SlipInputMode.bankTransfer
+        ? SlipInputMode.customPayload
+        : slip.inputMode;
     _currency = slip.currency;
     _dollarsController.text = slip.dollars.toString();
     _centsController.text = slip.cents.toString().padLeft(2, '0');
@@ -123,7 +136,7 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
     _expiryDate = slip.expiryDate;
     _category = slip.category;
     _savedToVault = false;
-    _statusMessage = 'Loaded saved slip from encrypted vault into Editor.';
+    _statusMessage = widget.loadedSlipNotice;
   }
 
   @override
@@ -177,6 +190,14 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
   Future<void> _saveToPhotos() async {
     FocusManager.instance.primaryFocus?.unfocus();
     final slip = _currentSlip;
+    final bankError = _bankCurrencyError;
+    if (bankError != null) {
+      setState(() {
+        _savedToPhotos = false;
+        _statusMessage = bankError;
+      });
+      return;
+    }
     if (!slip.hasQrPayload && !slip.hasBarcodeData) {
       setState(() {
         _savedToPhotos = false;
@@ -202,6 +223,7 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
     try {
       final exporter =
           widget.imageExporter ?? SlipImageExporter.captureZeroExifPng;
+      await _maskPinForCapture();
       final pngBytes = await exporter(_slipBoundaryKey);
       final saver = widget.photosSaver ?? const GalPhotosSaverService();
       final timestamp = DateTime.now().millisecondsSinceEpoch;
@@ -234,7 +256,24 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
     }
   }
 
+  String? get _bankCurrencyError => _inputMode == SlipInputMode.bankTransfer
+      ? PayloadBuilder.currencyMismatch(
+          standard: _bankStandard,
+          currency: _currency,
+        )
+      : null;
+
+  /// The PIN must never be captured in clear text just because the user had
+  /// tapped "show" on screen; re-mask it and wait for the repaint.
+  Future<void> _maskPinForCapture() async {
+    if (!_showPin) return;
+    setState(() => _showPin = false);
+    await WidgetsBinding.instance.endOfFrame;
+  }
+
   String? _validateBeforeOutput(EmergencySlip slip) {
+    final bankError = _bankCurrencyError;
+    if (bankError != null) return bankError;
     if (!slip.hasQrPayload && !slip.hasBarcodeData) {
       return 'Enter a QR code payload or 1D barcode number first.';
     }
@@ -264,6 +303,7 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
     try {
       final exporter =
           widget.imageExporter ?? SlipImageExporter.captureZeroExifPng;
+      await _maskPinForCapture();
       final pngBytes = await exporter(_slipBoundaryKey);
       final docsService =
           widget.documentsExporter ?? const LocalDocumentsExportService();
@@ -506,6 +546,7 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
     );
     if (picked != null && mounted) {
       setState(() => _expiryDate = picked);
+      _notifyOfflineCache();
     }
   }
 
@@ -694,12 +735,15 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                       border: Border.all(color: fg, width: 1.5),
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: Text(
-                      _statusMessage!,
-                      style: TextStyle(
-                        color: fg,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        _statusMessage!,
+                        style: TextStyle(
+                          color: fg,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ),
@@ -785,7 +829,10 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                       label: mode.label,
                       compact: true,
                       isSelected: _inputMode == mode,
-                      onPressed: () => setState(() => _inputMode = mode),
+                      onPressed: () {
+                        setState(() => _inputMode = mode);
+                        _notifyOfflineCache();
+                      },
                     );
                   }).toList(),
                 ),
@@ -807,7 +854,10 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                       isSelected:
                           _currency.currencyCode == option.currencyCode &&
                               _currency.countryCode == option.countryCode,
-                      onPressed: () => setState(() => _currency = option),
+                      onPressed: () {
+                        setState(() => _currency = option);
+                        _notifyOfflineCache();
+                      },
                     );
                   }).toList(),
                 ),
@@ -878,7 +928,10 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                       label: 'No expiry',
                       compact: true,
                       isSelected: _expiryDate == null,
-                      onPressed: () => setState(() => _expiryDate = null),
+                      onPressed: () {
+                        setState(() => _expiryDate = null);
+                        _notifyOfflineCache();
+                      },
                     ),
                   ],
                 ),
@@ -899,10 +952,28 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                         label: std.label,
                         compact: true,
                         isSelected: _bankStandard == std,
-                        onPressed: () => setState(() => _bankStandard = std),
+                        onPressed: () {
+                          setState(() => _bankStandard = std);
+                          _notifyOfflineCache();
+                        },
                       );
                     }).toList(),
                   ),
+                  if (_bankCurrencyError != null) ...[
+                    const SizedBox(height: 8),
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        _bankCurrencyError!,
+                        key: const Key('bank_currency_error'),
+                        style: TextStyle(
+                          color: fg,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   TextField(
                     key: const Key('payee_id_input'),
@@ -969,7 +1040,10 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                       label: type.label,
                       compact: true,
                       isSelected: _barcodeType == type,
-                      onPressed: () => setState(() => _barcodeType = type),
+                      onPressed: () {
+                        setState(() => _barcodeType = type);
+                        _notifyOfflineCache();
+                      },
                     );
                   }).toList(),
                 ),
@@ -1033,7 +1107,10 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                       label: cat.label,
                       compact: true,
                       isSelected: _category == cat,
-                      onPressed: () => setState(() => _category = cat),
+                      onPressed: () {
+                        setState(() => _category = cat);
+                        _notifyOfflineCache();
+                      },
                     );
                   }).toList(),
                 ),

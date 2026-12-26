@@ -35,16 +35,25 @@ class LocalOfflineCacheService implements OfflineCacheService {
   const LocalOfflineCacheService({
     this.customFolderPathProvider,
     this.dataDirectoryService = const LocalDataDirectoryService(),
+    this.payloadProtector,
   });
 
   final String Function()? customFolderPathProvider;
   final DataDirectoryService dataDirectoryService;
 
+  /// Encrypts the cached slip (it holds the QR payload, barcode number, and
+  /// gift-card PIN). Without a protector nothing is cached: the slip is never
+  /// written to disk in plaintext.
+  final VaultPayloadProtector? payloadProtector;
+
   Future<File> _cacheFile() async {
     final dir = await dataDirectoryService.resolveDataDirectory(
       customFolderPath: customFolderPathProvider?.call(),
     );
-    return File('${dir.path}${Platform.pathSeparator}active_slip.json');
+    return File(
+      '${dir.path}${Platform.pathSeparator}'
+      '${LocalDataDirectoryService.activeSlipFileName}',
+    );
   }
 
   @override
@@ -52,8 +61,15 @@ class LocalOfflineCacheService implements OfflineCacheService {
     try {
       final file = await _cacheFile();
       if (!await file.exists()) return null;
-      final raw = await file.readAsString();
+      var raw = await file.readAsString();
       if (raw.trim().isEmpty) return null;
+      if (VaultCipher.isEnvelope(raw)) {
+        final protector = payloadProtector;
+        if (protector == null) return null;
+        raw = await protector.unprotect(raw);
+      }
+      // Otherwise: legacy plaintext cache written by StowSlip 1.0.0. It is
+      // read once and replaced by an encrypted copy on the next save.
       final json = jsonDecode(raw) as Map<String, dynamic>;
       return VaultSlipRecord.fromJson(json).slip;
     } catch (_) {
@@ -63,6 +79,8 @@ class LocalOfflineCacheService implements OfflineCacheService {
 
   @override
   Future<void> saveLastActiveSlip(EmergencySlip slip) async {
+    final protector = payloadProtector;
+    if (protector == null) return;
     try {
       final now = DateTime.now();
       final record = VaultSlipRecord(
@@ -73,7 +91,10 @@ class LocalOfflineCacheService implements OfflineCacheService {
         updatedAt: now,
       );
       final file = await _cacheFile();
-      await file.writeAsString(jsonEncode(record.toJson()), flush: true);
+      await file.writeAsString(
+        await protector.protect(jsonEncode(record.toJson())),
+        flush: true,
+      );
     } catch (_) {
       // Non-fatal on restricted filesystems.
     }

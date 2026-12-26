@@ -1,17 +1,29 @@
-# stowslip
+# StowSlip
 
-Non-custodial offline emergency QR and barcode slip utility.
+Non-custodial, 100% offline emergency QR code and 1D retail barcode slip
+utility built with Flutter (Android, iOS, macOS, Windows).
 
-## Getting Started
+- Dual QR (ECC-H) + 1D retail barcode slip with price, currency and expiry.
+- AES-256-GCM encrypted local vault, optional biometric and 4-digit PIN lock.
+- Zero-EXIF PNG export and vector A4 / US Letter PDF printing.
+- No network access: release builds declare no network permission.
 
-This project is a starting point for a Flutter application.
+## Develop
 
-A few resources to get you started if this is your first Flutter project:
+```
+flutter pub get
+flutter analyze
+flutter test
+```
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+## Build a release APK
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+```
+flutter build apk --release
+```
+
+Before distributing, follow the release checklist in `SECURITY.md` (private
+signing key, neutral build path, manifest permission check).
+
+See `PRIVACY.md`, `SECURITY.md`, `TRADEMARK_NOTICE.md` and
+`docs/IMPLEMENTATION_PLAN.md` for policies and design notes.
