@@ -10,6 +10,7 @@ import 'services/biometric_auth_service.dart';
 import 'services/code_scanner_service.dart';
 import 'services/documents_export_service.dart';
 import 'services/media_import_service.dart';
+import 'services/offline_cache_service.dart';
 import 'services/photos_saver_service.dart';
 import 'services/pin_lock_service.dart';
 import 'services/vault_storage_service.dart';
@@ -43,6 +44,7 @@ class StowSlipApp extends StatefulWidget {
     this.webcamPhotoCapturer,
     this.isDesktopOverride,
     this.vaultStorage,
+    this.offlineCache,
     this.biometricAuth,
     this.pinHashIterations = PinLockService.defaultIterations,
   });
@@ -57,6 +59,7 @@ class StowSlipApp extends StatefulWidget {
       webcamPhotoCapturer;
   final bool? isDesktopOverride;
   final VaultStorageService? vaultStorage;
+  final OfflineCacheService? offlineCache;
   final BiometricAuthService? biometricAuth;
   final int pinHashIterations;
 
@@ -66,6 +69,7 @@ class StowSlipApp extends StatefulWidget {
 
 class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
   late final VaultStorageService _vaultStorage;
+  late final OfflineCacheService _offlineCache;
   late final BiometricAuthService _biometricAuth;
 
   StowSlipSection _activeSection = StowSlipSection.editor;
@@ -83,6 +87,7 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _vaultStorage = widget.vaultStorage ?? EncryptedLocalVaultStorageService();
+    _offlineCache = widget.offlineCache ?? const LocalOfflineCacheService();
     _biometricAuth = widget.biometricAuth ?? LocalBiometricAuthService();
     _settings = StowSlipSettings(
       themeMode: widget.initialThemeMode ?? ThemeMode.system,
@@ -133,6 +138,19 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
       });
     } catch (_) {
       // Keep safe monochrome defaults if local storage is unavailable.
+    }
+
+    try {
+      final cachedActiveSlip = await _offlineCache.loadLastActiveSlip();
+      if (!mounted) return;
+      if (cachedActiveSlip != null && _loadedSlip == null) {
+        setState(() {
+          _loadedSlip = cachedActiveSlip;
+          _loadedSlipRevision++;
+        });
+      }
+    } catch (_) {
+      // Non-fatal if offline cache path is unavailable in test bindings.
     }
   }
 
@@ -224,6 +242,7 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
           webcamPhotoCapturer: widget.webcamPhotoCapturer,
           isDesktopOverride: widget.isDesktopOverride,
           onSaveToVault: _saveSlipToVault,
+          onSlipChanged: (slip) => _offlineCache.saveLastActiveSlip(slip),
           loadedSlip: _loadedSlip,
           loadedSlipRevision: _loadedSlipRevision,
           showAppBar: false,

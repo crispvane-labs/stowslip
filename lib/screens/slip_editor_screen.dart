@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../models/emergency_slip.dart';
 import '../screens/camera_scanner_screen.dart';
+import '../screens/fullscreen_slip_screen.dart';
 import '../services/code_scanner_service.dart';
 import '../services/desktop_webcam_service.dart';
 import '../services/documents_export_service.dart';
@@ -31,6 +32,7 @@ class SlipEditorScreen extends StatefulWidget {
     this.webcamPhotoCapturer,
     this.isDesktopOverride,
     this.onSaveToVault,
+    this.onSlipChanged,
     this.loadedSlip,
     this.loadedSlipRevision = 0,
     this.showAppBar = true,
@@ -47,6 +49,7 @@ class SlipEditorScreen extends StatefulWidget {
       webcamPhotoCapturer;
   final bool? isDesktopOverride;
   final Future<void> Function(EmergencySlip slip)? onSaveToVault;
+  final ValueChanged<EmergencySlip>? onSlipChanged;
   final EmergencySlip? loadedSlip;
   final int loadedSlipRevision;
   final bool showAppBar;
@@ -364,6 +367,19 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
     }
   }
 
+  void _notifyOfflineCache() {
+    widget.onSlipChanged?.call(_currentSlip);
+  }
+
+  void _openFullScreenOfflineView() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => FullScreenSlipScreen(slip: _currentSlip),
+      ),
+    );
+  }
+
   void _applyScannedCode(ScannedCodeResult result, {String? customMessage}) {
     final dual = result.toDualPayload();
     setState(() {
@@ -379,6 +395,7 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
           'Converted ${result.isQrCode ? 'QR code' : '1D barcode'} from '
               '${result.sourceLabel} into your digital emergency slip.';
     });
+    _notifyOfflineCache();
   }
 
   bool get _isDesktopLaptop =>
@@ -462,6 +479,7 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
         }
       }
     });
+    _notifyOfflineCache();
   }
 
   void _openLockedAlbumGuide() {
@@ -573,6 +591,14 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
               ),
             ),
             const SizedBox(height: 14),
+
+            // FEATURE 8: 100% OFFLINE FULL-SCREEN SCAN VIEW
+            MonochromeButton(
+              key: const Key('fullscreen_offline_slip_button'),
+              label: 'Full-Screen Offline Scan View',
+              onPressed: _openFullScreenOfflineView,
+            ),
+            const SizedBox(height: 10),
 
             // FEATURE 4 ACTION: SAVE TO ENCRYPTED LOCAL VAULT
             if (widget.onSaveToVault != null) ...[
@@ -802,7 +828,10 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                           labelText: 'Whole (${_currency.symbol}X)',
                           hintText: '50',
                         ),
-                        onChanged: (_) => setState(() {}),
+                        onChanged: (_) {
+                          setState(() {});
+                          _notifyOfflineCache();
+                        },
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -819,7 +848,10 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                           labelText: 'Cents (00-99)',
                           hintText: '00',
                         ),
-                        onChanged: (_) => setState(() {}),
+                        onChanged: (_) {
+                          setState(() {});
+                          _notifyOfflineCache();
+                        },
                       ),
                     ),
                   ],
@@ -882,13 +914,19 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                               ? 'IBAN'
                               : 'UPI ID (e.g. name@bank)',
                     ),
-                    onChanged: (_) => setState(() {}),
+                    onChanged: (_) {
+                          setState(() {});
+                          _notifyOfflineCache();
+                        },
                   ),
                   const SizedBox(height: 10),
                   TextField(
                     controller: _payeeNameController,
                     decoration: const InputDecoration(labelText: 'Payee Name'),
-                    onChanged: (_) => setState(() {}),
+                    onChanged: (_) {
+                          setState(() {});
+                          _notifyOfflineCache();
+                        },
                   ),
                   const SizedBox(height: 10),
                   TextField(
@@ -896,7 +934,10 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                     decoration: const InputDecoration(
                       labelText: 'Payment Reference',
                     ),
-                    onChanged: (_) => setState(() {}),
+                    onChanged: (_) {
+                          setState(() {});
+                          _notifyOfflineCache();
+                        },
                   ),
                 ] else
                   TextField(
@@ -907,7 +948,10 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                       labelText: 'Voucher / Payment QR Payload',
                       hintText: 'Paste gift card QR text or payment link',
                     ),
-                    onChanged: (_) => setState(() {}),
+                    onChanged: (_) {
+                          setState(() {});
+                          _notifyOfflineCache();
+                        },
                   ),
                 const SizedBox(height: 20),
 
@@ -968,7 +1012,10 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                   decoration: const InputDecoration(
                     labelText: 'Optional Gift Card PIN (Masked by Default)',
                   ),
-                  onChanged: (_) => setState(() {}),
+                  onChanged: (_) {
+                          setState(() {});
+                          _notifyOfflineCache();
+                        },
                 ),
                 const SizedBox(height: 20),
 

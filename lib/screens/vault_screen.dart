@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../models/vault_slip_record.dart';
+import '../screens/fullscreen_slip_screen.dart';
 import '../services/biometric_auth_service.dart';
 import '../services/boolean_search_parser.dart';
 import '../services/pin_lock_service.dart';
@@ -343,6 +344,19 @@ class _VaultScreenState extends State<VaultScreen> {
                                   _expandedSlipId =
                                       isExpanded ? null : record.id;
                                 });
+                              },
+                            ),
+                            MonochromeButton(
+                              label: 'Full-Screen Scan',
+                              compact: true,
+                              onPressed: () {
+                                Navigator.of(context).push<void>(
+                                  MaterialPageRoute(
+                                    builder: (_) => FullScreenSlipScreen(
+                                      slip: record.slip,
+                                    ),
+                                  ),
+                                );
                               },
                             ),
                             MonochromeButton(

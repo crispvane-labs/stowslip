@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import '../services/offline_cache_service.dart';
 import '../services/pin_lock_service.dart';
 import '../services/vault_storage_service.dart';
 import '../widgets/keyboard_dismiss_wrapper.dart';
@@ -291,7 +292,25 @@ class SettingsScreen extends StatelessWidget {
             ],
             const SizedBox(height: 24),
 
-            // 3. SHORTCUT MAPPING (ALL UNASSIGNED BY DEFAULT)
+            // 3. 100% OFFLINE MODE VERIFICATION (ZERO NETWORK)
+            Divider(color: fg, thickness: 1),
+            const SizedBox(height: 16),
+            Text(
+              'Offline Mode (Zero Network)',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'StowSlip requires zero internet or cellular signal. All QR '
+              'codes, 1D barcodes, encrypted vault slips, 4-digit PIN locks, '
+              'and exports run 100% locally on-device.',
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 10),
+            const _OfflineSelfCheckWidget(),
+            const SizedBox(height: 24),
+
+            // 4. SHORTCUT MAPPING (ALL UNASSIGNED BY DEFAULT)
             Divider(color: fg, thickness: 1),
             const SizedBox(height: 16),
             Text(
@@ -357,6 +376,77 @@ class SettingsScreen extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _OfflineSelfCheckWidget extends StatefulWidget {
+  const _OfflineSelfCheckWidget();
+
+  @override
+  State<_OfflineSelfCheckWidget> createState() =>
+      _OfflineSelfCheckWidgetState();
+}
+
+class _OfflineSelfCheckWidgetState extends State<_OfflineSelfCheckWidget> {
+  bool _running = false;
+  OfflineSelfCheckResult? _result;
+
+  Future<void> _runCheck() async {
+    setState(() => _running = true);
+    final res = await OfflineGuaranteeService.runOfflineSelfCheck();
+    if (!mounted) return;
+    setState(() {
+      _running = false;
+      _result = res;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = Theme.of(context).colorScheme.onSurface;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        MonochromeButton(
+          key: const Key('run_offline_self_check_button'),
+          label: _running
+              ? 'Verifying Offline Engines...'
+              : 'Verify 100% Offline Ready',
+          compact: true,
+          isSelected: _result?.allPassed == true,
+          onPressed: _running ? null : _runCheck,
+        ),
+        if (_result != null) ...[
+          const SizedBox(height: 10),
+          Container(
+            key: const Key('offline_self_check_results'),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              border: Border.all(color: fg, width: 1.5),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _result!.allPassed
+                      ? 'All 6 offline engines verified (0 network calls).'
+                      : 'One or more offline checks failed.',
+                  style: Theme.of(context).textTheme.labelLarge,
+                ),
+                const SizedBox(height: 6),
+                ..._result!.checks.entries.map((e) {
+                  return Text(
+                    '${e.value ? '✓' : '✗'} ${e.key}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  );
+                }),
+              ],
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
