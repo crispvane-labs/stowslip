@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/vault_slip_record.dart';
+import 'pin_lock_service.dart';
 
 /// User preferences persisted locally on-device with zero telemetry.
 ///
@@ -15,6 +16,7 @@ class StowSlipSettings {
   const StowSlipSettings({
     this.themeMode = ThemeMode.system,
     this.biometricVaultLock = true,
+    this.pinLockEnabled = false,
     this.autoLockSeconds = 60,
     this.shortcuts = const {
       'new_slip': '',
@@ -27,18 +29,23 @@ class StowSlipSettings {
 
   final ThemeMode themeMode;
   final bool biometricVaultLock;
+  final bool pinLockEnabled;
   final int autoLockSeconds;
   final Map<String, String> shortcuts;
+
+  bool get hasAnyVaultLock => biometricVaultLock || pinLockEnabled;
 
   StowSlipSettings copyWith({
     ThemeMode? themeMode,
     bool? biometricVaultLock,
+    bool? pinLockEnabled,
     int? autoLockSeconds,
     Map<String, String>? shortcuts,
   }) {
     return StowSlipSettings(
       themeMode: themeMode ?? this.themeMode,
       biometricVaultLock: biometricVaultLock ?? this.biometricVaultLock,
+      pinLockEnabled: pinLockEnabled ?? this.pinLockEnabled,
       autoLockSeconds: autoLockSeconds ?? this.autoLockSeconds,
       shortcuts: shortcuts ?? this.shortcuts,
     );
@@ -48,6 +55,7 @@ class StowSlipSettings {
     return {
       'themeMode': themeMode.name,
       'biometricVaultLock': biometricVaultLock,
+      'pinLockEnabled': pinLockEnabled,
       'autoLockSeconds': autoLockSeconds,
       'shortcuts': shortcuts,
     };
@@ -64,13 +72,14 @@ class StowSlipSettings {
     return StowSlipSettings(
       themeMode: mode,
       biometricVaultLock: (json['biometricVaultLock'] as bool?) ?? true,
+      pinLockEnabled: (json['pinLockEnabled'] as bool?) ?? false,
       autoLockSeconds: (json['autoLockSeconds'] as num?)?.toInt() ?? 60,
       shortcuts: rawShortcuts ?? const StowSlipSettings().shortcuts,
     );
   }
 }
 
-/// Abstract encrypted local vault + settings storage service.
+/// Abstract encrypted local vault + settings + optional 4-digit PIN storage.
 abstract class VaultStorageService {
   Future<List<VaultSlipRecord>> loadSlips();
 
@@ -79,6 +88,12 @@ abstract class VaultStorageService {
   Future<StowSlipSettings> loadSettings();
 
   Future<void> saveSettings(StowSlipSettings settings);
+
+  Future<PinHashRecord?> loadPinHash();
+
+  Future<void> savePinHash(PinHashRecord record);
+
+  Future<void> clearPinHash();
 }
 
 /// Pure-Dart AES-256-GCM authenticated cipher helper for encrypting local vault
@@ -137,6 +152,7 @@ class EncryptedLocalVaultStorageService implements VaultStorageService {
 
   static const String _keyStorageKey = 'stowslip_aes256_vault_key_v1';
   static const String _settingsStorageKey = 'stowslip_settings_v1';
+  static const String _pinHashStorageKey = 'stowslip_pin_hash_v1';
 
   final FlutterSecureStorage _secureStorage;
 
@@ -200,6 +216,30 @@ class EncryptedLocalVaultStorageService implements VaultStorageService {
       value: jsonEncode(settings.toJson()),
     );
   }
+
+  @override
+  Future<PinHashRecord?> loadPinHash() async {
+    try {
+      final raw = await _secureStorage.read(key: _pinHashStorageKey);
+      if (raw == null || raw.isEmpty) return null;
+      return PinHashRecord.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> savePinHash(PinHashRecord record) async {
+    await _secureStorage.write(
+      key: _pinHashStorageKey,
+      value: jsonEncode(record.toJson()),
+    );
+  }
+
+  @override
+  Future<void> clearPinHash() async {
+    await _secureStorage.delete(key: _pinHashStorageKey);
+  }
 }
 
 /// Deterministic in-memory vault storage for unit and widget tests.
@@ -207,11 +247,14 @@ class InMemoryVaultStorageService implements VaultStorageService {
   InMemoryVaultStorageService({
     List<VaultSlipRecord>? initialSlips,
     StowSlipSettings? initialSettings,
+    PinHashRecord? initialPinHash,
   })  : _slips = List<VaultSlipRecord>.from(initialSlips ?? const []),
-        _settings = initialSettings ?? const StowSlipSettings();
+        _settings = initialSettings ?? const StowSlipSettings(),
+        _pinHash = initialPinHash;
 
   List<VaultSlipRecord> _slips;
   StowSlipSettings _settings;
+  PinHashRecord? _pinHash;
 
   @override
   Future<List<VaultSlipRecord>> loadSlips() async => List.unmodifiable(_slips);
@@ -227,5 +270,18 @@ class InMemoryVaultStorageService implements VaultStorageService {
   @override
   Future<void> saveSettings(StowSlipSettings settings) async {
     _settings = settings;
+  }
+
+  @override
+  Future<PinHashRecord?> loadPinHash() async => _pinHash;
+
+  @override
+  Future<void> savePinHash(PinHashRecord record) async {
+    _pinHash = record;
+  }
+
+  @override
+  Future<void> clearPinHash() async {
+    _pinHash = null;
   }
 }

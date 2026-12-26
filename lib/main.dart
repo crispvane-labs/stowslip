@@ -11,6 +11,7 @@ import 'services/code_scanner_service.dart';
 import 'services/documents_export_service.dart';
 import 'services/media_import_service.dart';
 import 'services/photos_saver_service.dart';
+import 'services/pin_lock_service.dart';
 import 'services/vault_storage_service.dart';
 import 'theme/stowslip_theme.dart';
 import 'widgets/monochrome_button.dart';
@@ -41,6 +42,7 @@ class StowSlipApp extends StatefulWidget {
     this.liveScanner,
     this.vaultStorage,
     this.biometricAuth,
+    this.pinHashIterations = PinLockService.defaultIterations,
   });
 
   final ThemeMode? initialThemeMode;
@@ -51,6 +53,7 @@ class StowSlipApp extends StatefulWidget {
   final Future<ScannedCodeResult?> Function(BuildContext context)? liveScanner;
   final VaultStorageService? vaultStorage;
   final BiometricAuthService? biometricAuth;
+  final int pinHashIterations;
 
   @override
   State<StowSlipApp> createState() => _StowSlipAppState();
@@ -63,6 +66,7 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
   StowSlipSection _activeSection = StowSlipSection.editor;
   late StowSlipSettings _settings;
   List<VaultSlipRecord> _vaultSlips = const [];
+  PinHashRecord? _pinHash;
   bool _vaultLocked = true;
   DateTime? _backgroundedAt;
 
@@ -89,7 +93,7 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (!_settings.biometricVaultLock) return;
+    if (!_settings.hasAnyVaultLock) return;
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _backgroundedAt = DateTime.now();
@@ -112,13 +116,15 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
     try {
       final loadedSettings = await _vaultStorage.loadSettings();
       final loadedSlips = await _vaultStorage.loadSlips();
+      final loadedPin = await _vaultStorage.loadPinHash();
       if (!mounted) return;
       setState(() {
         _settings = widget.initialThemeMode != null
             ? loadedSettings.copyWith(themeMode: widget.initialThemeMode)
             : loadedSettings;
         _vaultSlips = loadedSlips;
-        _vaultLocked = _settings.biometricVaultLock;
+        _pinHash = loadedPin;
+        _vaultLocked = _settings.hasAnyVaultLock;
       });
     } catch (_) {
       // Keep safe monochrome defaults if local storage is unavailable.
@@ -128,7 +134,7 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
   Future<void> _updateSettings(StowSlipSettings next) async {
     setState(() {
       _settings = next;
-      if (!next.biometricVaultLock) {
+      if (!next.hasAnyVaultLock) {
         _vaultLocked = false;
       }
     });
@@ -137,6 +143,35 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
     } catch (_) {
       // Non-fatal in restricted environments.
     }
+  }
+
+  Future<void> _setPinCode(String pin) async {
+    final hashRecord = await PinLockService.hashPin(
+      pin,
+      iterations: widget.pinHashIterations,
+    );
+    await _vaultStorage.savePinHash(hashRecord);
+    final updatedSettings = _settings.copyWith(pinLockEnabled: true);
+    await _vaultStorage.saveSettings(updatedSettings);
+    if (!mounted) return;
+    setState(() {
+      _pinHash = hashRecord;
+      _settings = updatedSettings;
+    });
+  }
+
+  Future<void> _removePinCode() async {
+    await _vaultStorage.clearPinHash();
+    final updatedSettings = _settings.copyWith(pinLockEnabled: false);
+    await _vaultStorage.saveSettings(updatedSettings);
+    if (!mounted) return;
+    setState(() {
+      _pinHash = null;
+      _settings = updatedSettings;
+      if (!updatedSettings.hasAnyVaultLock) {
+        _vaultLocked = false;
+      }
+    });
   }
 
   Future<void> _saveSlipToVault(EmergencySlip slip) async {
@@ -192,12 +227,17 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
         return SettingsScreen(
           settings: _settings,
           onSettingsChanged: _updateSettings,
+          hasPinConfigured: _pinHash != null,
+          onSetPin: _setPinCode,
+          onRemovePin: _removePinCode,
         );
       case StowSlipSection.vault:
         return VaultScreen(
           slips: _vaultSlips,
           isLocked: _vaultLocked,
           biometricLockEnabled: _settings.biometricVaultLock,
+          pinLockEnabled: _settings.pinLockEnabled,
+          storedPinHash: _pinHash,
           authService: _biometricAuth,
           onUnlockSuccess: () => setState(() => _vaultLocked = false),
           onLockNow: () => setState(() => _vaultLocked = true),

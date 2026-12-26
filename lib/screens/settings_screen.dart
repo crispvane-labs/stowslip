@@ -1,21 +1,30 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import '../services/pin_lock_service.dart';
 import '../services/vault_storage_service.dart';
 import '../widgets/keyboard_dismiss_wrapper.dart';
 import '../widgets/monochrome_button.dart';
 
-/// Feature 4: Pure monochrome Settings screen containing:
+/// Feature 4 & 6: Pure monochrome Settings screen containing:
 /// - `Switch Light/Dark modes` (Light mode, Dark mode, Auto mode)
-/// - `Biometric Vault Lock` toggle and auto-lock background timeout
+/// - `Biometric Vault Lock` toggle and `4-Digit Optional PIN Code Lock`
+/// - `Lock-on-Background Timeout`
 /// - `Shortcut Mapping` (all actions unassigned by default; user clicks to assign)
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({
     super.key,
     required this.settings,
     required this.onSettingsChanged,
+    this.hasPinConfigured = false,
+    this.onSetPin,
+    this.onRemovePin,
   });
 
   final StowSlipSettings settings;
   final ValueChanged<StowSlipSettings> onSettingsChanged;
+  final bool hasPinConfigured;
+  final Future<void> Function(String pin)? onSetPin;
+  final Future<void> Function()? onRemovePin;
 
   static const Map<String, String> _shortcutLabels = {
     'new_slip': 'Create New Emergency Slip',
@@ -32,6 +41,16 @@ class SettingsScreen extends StatelessWidget {
     if (seconds < 60) return '${seconds}s';
     final mins = seconds ~/ 60;
     return '$mins min';
+  }
+
+  Future<void> _openSetPinDialog(BuildContext context) async {
+    final chosenPin = await showDialog<String>(
+      context: context,
+      builder: (_) => _SetPinDialog(hasPinConfigured: hasPinConfigured),
+    );
+    if (chosenPin != null && onSetPin != null) {
+      await onSetPin!(chosenPin);
+    }
   }
 
   Future<void> _assignShortcutDialog(
@@ -184,7 +203,70 @@ class SettingsScreen extends StatelessWidget {
                 ),
               ],
             ),
-            if (settings.biometricVaultLock) ...[
+            const SizedBox(height: 20),
+
+            // 2B. 4-DIGIT OPTIONAL PIN CODE LOCK
+            Text(
+              '4-Digit Optional PIN Code Lock',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Optional 4-digit numeric PIN stored as a salted PBKDF2-SHA256 '
+              'hash in device Keychain / Keystore. Use alongside or instead of '
+              'biometrics to lock your encrypted vault.',
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                MonochromeButton(
+                  key: const Key('settings_pin_on'),
+                  label: 'PIN Lock On',
+                  compact: true,
+                  isSelected: settings.pinLockEnabled && hasPinConfigured,
+                  onPressed: () {
+                    if (hasPinConfigured) {
+                      onSettingsChanged(
+                        settings.copyWith(pinLockEnabled: true),
+                      );
+                    } else {
+                      _openSetPinDialog(context);
+                    }
+                  },
+                ),
+                MonochromeButton(
+                  key: const Key('settings_pin_off'),
+                  label: 'PIN Lock Off',
+                  compact: true,
+                  isSelected: !settings.pinLockEnabled,
+                  onPressed: () => onSettingsChanged(
+                    settings.copyWith(pinLockEnabled: false),
+                  ),
+                ),
+                MonochromeButton(
+                  key: const Key('settings_set_pin_button'),
+                  label:
+                      hasPinConfigured ? 'Change 4-Digit PIN' : 'Set 4-Digit PIN',
+                  compact: true,
+                  onPressed: () => _openSetPinDialog(context),
+                ),
+                if (hasPinConfigured)
+                  MonochromeButton(
+                    key: const Key('settings_remove_pin_button'),
+                    label: 'Remove PIN',
+                    compact: true,
+                    onPressed: () async {
+                      if (onRemovePin != null) {
+                        await onRemovePin!();
+                      }
+                    },
+                  ),
+              ],
+            ),
+            if (settings.hasAnyVaultLock) ...[
               const SizedBox(height: 14),
               Text(
                 'Lock-on-Background Timeout',
@@ -275,6 +357,118 @@ class SettingsScreen extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _SetPinDialog extends StatefulWidget {
+  const _SetPinDialog({required this.hasPinConfigured});
+
+  final bool hasPinConfigured;
+
+  @override
+  State<_SetPinDialog> createState() => _SetPinDialogState();
+}
+
+class _SetPinDialogState extends State<_SetPinDialog> {
+  final _pinController = TextEditingController();
+  final _confirmController = TextEditingController();
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _pinController.dispose();
+    _confirmController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = Theme.of(context).colorScheme.onSurface;
+    return AlertDialog(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: fg, width: 1.5),
+      ),
+      title: Text(
+        widget.hasPinConfigured ? 'Change 4-Digit PIN' : 'Set 4-Digit PIN',
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            key: const Key('settings_pin_entry_input'),
+            controller: _pinController,
+            autofocus: true,
+            obscureText: true,
+            keyboardType: TextInputType.number,
+            inputFormatters: [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(4),
+            ],
+            decoration: const InputDecoration(
+              labelText: 'Enter 4-digit PIN',
+              hintText: '••••',
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('settings_pin_confirm_input'),
+            controller: _confirmController,
+            obscureText: true,
+            keyboardType: TextInputType.number,
+            inputFormatters: [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(4),
+            ],
+            decoration: const InputDecoration(
+              labelText: 'Confirm 4-digit PIN',
+              hintText: '••••',
+            ),
+          ),
+          if (_errorText != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              _errorText!,
+              key: const Key('settings_pin_dialog_error'),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        MonochromeButton(
+          label: 'Cancel',
+          compact: true,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        MonochromeButton(
+          key: const Key('settings_pin_dialog_save'),
+          label: 'Save PIN',
+          compact: true,
+          onPressed: () {
+            final pin = _pinController.text.trim();
+            final confirm = _confirmController.text.trim();
+            if (!PinLockService.isValidFourDigitPin(pin)) {
+              setState(() {
+                _errorText = 'Enter exactly 4 numeric digits (0-9).';
+              });
+              return;
+            }
+            if (pin != confirm) {
+              setState(() {
+                _errorText = 'PIN entries do not match.';
+              });
+              return;
+            }
+            Navigator.of(context).pop(pin);
+          },
+        ),
+      ],
     );
   }
 }

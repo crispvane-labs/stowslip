@@ -1,19 +1,23 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../models/vault_slip_record.dart';
 import '../services/biometric_auth_service.dart';
 import '../services/boolean_search_parser.dart';
+import '../services/pin_lock_service.dart';
 import '../widgets/emergency_slip_card.dart';
 import '../widgets/keyboard_dismiss_wrapper.dart';
 import '../widgets/monochrome_button.dart';
 
-/// Feature 4: Biometric-locked encrypted local vault with full MIT Libraries
-/// Boolean & search operator filtering across saved emergency slips.
+/// Feature 4 & 6: Biometric and/or optional 4-digit PIN locked encrypted local
+/// vault with full MIT Libraries Boolean & search operator filtering.
 class VaultScreen extends StatefulWidget {
   const VaultScreen({
     super.key,
     required this.slips,
     required this.isLocked,
     required this.biometricLockEnabled,
+    this.pinLockEnabled = false,
+    this.storedPinHash,
     required this.authService,
     required this.onUnlockSuccess,
     required this.onLockNow,
@@ -24,6 +28,8 @@ class VaultScreen extends StatefulWidget {
   final List<VaultSlipRecord> slips;
   final bool isLocked;
   final bool biometricLockEnabled;
+  final bool pinLockEnabled;
+  final PinHashRecord? storedPinHash;
   final BiometricAuthService authService;
   final VoidCallback onUnlockSuccess;
   final VoidCallback onLockNow;
@@ -36,14 +42,57 @@ class VaultScreen extends StatefulWidget {
 
 class _VaultScreenState extends State<VaultScreen> {
   final _searchController = TextEditingController();
+  final _pinController = TextEditingController();
   bool _isAuthenticating = false;
+  bool _isVerifyingPin = false;
   String? _authError;
   String? _expandedSlipId;
 
   @override
   void dispose() {
     _searchController.dispose();
+    _pinController.dispose();
     super.dispose();
+  }
+
+  bool get _hasActivePinLock =>
+      widget.pinLockEnabled && widget.storedPinHash != null;
+
+  bool get _hasAnyLock => widget.biometricLockEnabled || _hasActivePinLock;
+
+  Future<void> _unlockWithPin() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final candidate = _pinController.text.trim();
+    if (!PinLockService.isValidFourDigitPin(candidate)) {
+      setState(() {
+        _authError = 'Enter your 4-digit numeric PIN to unlock.';
+      });
+      return;
+    }
+
+    final stored = widget.storedPinHash;
+    if (stored == null) return;
+
+    setState(() {
+      _isVerifyingPin = true;
+      _authError = null;
+    });
+
+    final ok = await PinLockService.verifyPin(
+      candidatePin: candidate,
+      storedRecord: stored,
+    );
+
+    if (!mounted) return;
+    _pinController.clear();
+    setState(() {
+      _isVerifyingPin = false;
+      _authError = ok ? null : 'Incorrect 4-digit PIN. Please try again.';
+    });
+
+    if (ok) {
+      widget.onUnlockSuccess();
+    }
   }
 
   Future<void> _unlockVault() async {
@@ -86,7 +135,7 @@ class _VaultScreenState extends State<VaultScreen> {
   Widget build(BuildContext context) {
     final fg = Theme.of(context).colorScheme.onSurface;
 
-    if (widget.biometricLockEnabled && widget.isLocked) {
+    if (_hasAnyLock && widget.isLocked) {
       return KeyboardDismissWrapper(
         child: Center(
           child: SingleChildScrollView(
@@ -110,19 +159,47 @@ class _VaultScreenState extends State<VaultScreen> {
                   const SizedBox(height: 10),
                   Text(
                     'Your saved emergency QR and barcode slips are encrypted '
-                    'locally with AES-256-GCM. Authenticate with Face ID, '
-                    'Touch ID, or device screen lock to view or search.',
+                    'locally with AES-256-GCM. Authenticate to view or search.',
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
-                  const SizedBox(height: 20),
-                  MonochromeButton(
-                    key: const Key('unlock_vault_button'),
-                    label: _isAuthenticating
-                        ? 'Authenticating...'
-                        : 'Unlock Vault',
-                    onPressed: _isAuthenticating ? null : _unlockVault,
-                  ),
+                  if (_hasActivePinLock) ...[
+                    const SizedBox(height: 18),
+                    TextField(
+                      key: const Key('vault_pin_input'),
+                      controller: _pinController,
+                      obscureText: true,
+                      keyboardType: TextInputType.number,
+                      textAlign: TextAlign.center,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        LengthLimitingTextInputFormatter(4),
+                      ],
+                      decoration: const InputDecoration(
+                        labelText: '4-Digit PIN Code',
+                        hintText: '••••',
+                      ),
+                      onSubmitted: (_) => _unlockWithPin(),
+                    ),
+                    const SizedBox(height: 10),
+                    MonochromeButton(
+                      key: const Key('unlock_with_pin_button'),
+                      label: _isVerifyingPin
+                          ? 'Verifying PIN...'
+                          : 'Unlock with 4-Digit PIN',
+                      onPressed: _isVerifyingPin ? null : _unlockWithPin,
+                    ),
+                  ],
+                  if (widget.biometricLockEnabled) ...[
+                    const SizedBox(height: 14),
+                    MonochromeButton(
+                      key: const Key('unlock_vault_button'),
+                      label: _isAuthenticating
+                          ? 'Authenticating...'
+                          : 'Unlock Vault',
+                      onPressed: _isAuthenticating ? null : _unlockVault,
+                    ),
+                  ],
                   if (_authError != null) ...[
                     const SizedBox(height: 14),
                     Text(
@@ -159,7 +236,7 @@ class _VaultScreenState extends State<VaultScreen> {
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                 ),
-                if (widget.biometricLockEnabled)
+                if (_hasAnyLock)
                   MonochromeButton(
                     key: const Key('lock_vault_now_button'),
                     label: 'Lock Now',
