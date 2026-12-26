@@ -1,7 +1,10 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../models/emergency_slip.dart';
+import '../screens/camera_scanner_screen.dart';
+import '../services/code_scanner_service.dart';
 import '../services/documents_export_service.dart';
+import '../services/media_import_service.dart';
 import '../services/payload_builder.dart';
 import '../services/pdf_print_service.dart';
 import '../services/photos_saver_service.dart';
@@ -22,6 +25,8 @@ class SlipEditorScreen extends StatefulWidget {
     this.photosSaver,
     this.documentsExporter,
     this.imageExporter,
+    this.mediaImporter,
+    this.liveScanner,
     this.onSaveToVault,
     this.loadedSlip,
     this.loadedSlipRevision = 0,
@@ -33,6 +38,8 @@ class SlipEditorScreen extends StatefulWidget {
   final PhotosSaverService? photosSaver;
   final DocumentsExportService? documentsExporter;
   final Future<Uint8List> Function(GlobalKey boundaryKey)? imageExporter;
+  final MediaImportService? mediaImporter;
+  final Future<ScannedCodeResult?> Function(BuildContext context)? liveScanner;
   final Future<void> Function(EmergencySlip slip)? onSaveToVault;
   final EmergencySlip? loadedSlip;
   final int loadedSlipRevision;
@@ -71,6 +78,8 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
   bool _printedSlip = false;
   bool _isSavingVault = false;
   bool _savedToVault = false;
+  bool _isImportingMedia = false;
+  bool _autoSyncBarcodeToQr = true;
   String? _statusMessage;
 
   final GlobalKey _slipBoundaryKey = GlobalKey();
@@ -349,6 +358,73 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
     }
   }
 
+  void _applyScannedCode(ScannedCodeResult result, {String? customMessage}) {
+    final dual = result.toDualPayload();
+    setState(() {
+      _inputMode = SlipInputMode.giftCard;
+      _qrPayloadController.text = dual.qrPayload;
+      if (dual.barcodeData.isNotEmpty) {
+        _barcodeController.text = dual.barcodeData;
+        _barcodeType = dual.barcodeType;
+      }
+      _savedToVault = false;
+      _statusMessage =
+          customMessage ??
+          'Converted ${result.isQrCode ? 'QR code' : '1D barcode'} from '
+              '${result.sourceLabel} into your digital emergency slip.';
+    });
+  }
+
+  Future<void> _openLiveCameraScanner() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final scanner = widget.liveScanner;
+    final ScannedCodeResult? scanned;
+    if (scanner != null) {
+      scanned = await scanner(context);
+    } else {
+      scanned = await Navigator.of(context).push<ScannedCodeResult>(
+        MaterialPageRoute(builder: (_) => const CameraScannerScreen()),
+      );
+    }
+    if (!mounted || scanned == null) return;
+    _applyScannedCode(scanned);
+  }
+
+  Future<void> _importFromSource(CardImportSource source) async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _isImportingMedia = true;
+      _statusMessage = null;
+    });
+
+    final importer = widget.mediaImporter ?? DeviceMediaImportService();
+    final result = await importer.importAndDecode(source);
+
+    if (!mounted) return;
+    setState(() => _isImportingMedia = false);
+
+    if (result.status == MediaImportStatus.imported &&
+        result.scannedCode != null) {
+      _applyScannedCode(
+        result.scannedCode!,
+        customMessage: result.message,
+      );
+    } else {
+      setState(() => _statusMessage = result.message);
+    }
+  }
+
+  void _onBarcodeNumberChanged(String value) {
+    setState(() {
+      if (_autoSyncBarcodeToQr && _inputMode != SlipInputMode.bankTransfer) {
+        final cleaned = value.trim();
+        if (cleaned.isNotEmpty) {
+          _qrPayloadController.text = cleaned;
+        }
+      }
+    });
+  }
+
   void _openLockedAlbumGuide() {
     showModalBottomSheet<void>(
       context: context,
@@ -565,6 +641,64 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                 ],
                 const SizedBox(height: 24),
 
+                // FEATURE 5: SCAN OR IMPORT PHYSICAL GIFT CARD / PRINTED QR
+                Text(
+                  'Scan or Import Physical Card / QR',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    MonochromeButton(
+                      key: const Key('scan_live_camera_button'),
+                      label: 'Live Camera Scan',
+                      compact: true,
+                      onPressed:
+                          _isImportingMedia ? null : _openLiveCameraScanner,
+                    ),
+                    MonochromeButton(
+                      key: const Key('import_camera_photo_button'),
+                      label: CardImportSource.cameraPhoto.label,
+                      compact: true,
+                      onPressed: _isImportingMedia
+                          ? null
+                          : () =>
+                              _importFromSource(CardImportSource.cameraPhoto),
+                    ),
+                    MonochromeButton(
+                      key: const Key('import_photos_album_button'),
+                      label: CardImportSource.photosAlbum.label,
+                      compact: true,
+                      onPressed: _isImportingMedia
+                          ? null
+                          : () =>
+                              _importFromSource(CardImportSource.photosAlbum),
+                    ),
+                    MonochromeButton(
+                      key: const Key('import_documents_button'),
+                      label: CardImportSource.deviceDocuments.label,
+                      compact: true,
+                      onPressed: _isImportingMedia
+                          ? null
+                          : () => _importFromSource(
+                                CardImportSource.deviceDocuments,
+                              ),
+                    ),
+                    MonochromeButton(
+                      key: const Key('import_google_drive_button'),
+                      label: CardImportSource.googleDrive.label,
+                      compact: true,
+                      onPressed: _isImportingMedia
+                          ? null
+                          : () =>
+                              _importFromSource(CardImportSource.googleDrive),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 24),
+
                 // SECTION 1: DIY INPUT MODE
                 Text(
                   '1. Slip Input Mode (Non-Custodial)',
@@ -750,15 +884,35 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                   }).toList(),
                 ),
                 const SizedBox(height: 12),
+                MonochromeButton(
+                  key: const Key('auto_sync_barcode_toggle'),
+                  label: 'Auto-Convert Typed Barcode to QR + Barcode',
+                  compact: true,
+                  isSelected: _autoSyncBarcodeToQr,
+                  onPressed: () {
+                    setState(() {
+                      _autoSyncBarcodeToQr = !_autoSyncBarcodeToQr;
+                      if (_autoSyncBarcodeToQr &&
+                          _inputMode != SlipInputMode.bankTransfer &&
+                          _barcodeController.text.trim().isNotEmpty) {
+                        _qrPayloadController.text =
+                            _barcodeController.text.trim();
+                      }
+                    });
+                  },
+                ),
+                const SizedBox(height: 12),
                 TextField(
                   key: const Key('barcode_data_input'),
                   controller: _barcodeController,
                   decoration: InputDecoration(
                     labelText: 'Barcode Number (${_barcodeType.label})',
-                    helperText: _barcodeType.hint,
+                    helperText: _autoSyncBarcodeToQr
+                        ? '${_barcodeType.hint} · Auto-syncing to both QR & Barcode'
+                        : _barcodeType.hint,
                     errorText: slip.validateBarcodeData(),
                   ),
-                  onChanged: (_) => setState(() {}),
+                  onChanged: _onBarcodeNumberChanged,
                 ),
                 const SizedBox(height: 10),
                 TextField(

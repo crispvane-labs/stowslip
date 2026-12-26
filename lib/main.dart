@@ -7,7 +7,9 @@ import 'screens/settings_screen.dart';
 import 'screens/slip_editor_screen.dart';
 import 'screens/vault_screen.dart';
 import 'services/biometric_auth_service.dart';
+import 'services/code_scanner_service.dart';
 import 'services/documents_export_service.dart';
+import 'services/media_import_service.dart';
 import 'services/photos_saver_service.dart';
 import 'services/vault_storage_service.dart';
 import 'theme/stowslip_theme.dart';
@@ -35,6 +37,8 @@ class StowSlipApp extends StatefulWidget {
     this.photosSaver,
     this.documentsExporter,
     this.imageExporter,
+    this.mediaImporter,
+    this.liveScanner,
     this.vaultStorage,
     this.biometricAuth,
   });
@@ -43,6 +47,8 @@ class StowSlipApp extends StatefulWidget {
   final PhotosSaverService? photosSaver;
   final DocumentsExportService? documentsExporter;
   final Future<Uint8List> Function(GlobalKey boundaryKey)? imageExporter;
+  final MediaImportService? mediaImporter;
+  final Future<ScannedCodeResult?> Function(BuildContext context)? liveScanner;
   final VaultStorageService? vaultStorage;
   final BiometricAuthService? biometricAuth;
 
@@ -173,6 +179,8 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
           photosSaver: widget.photosSaver,
           documentsExporter: widget.documentsExporter,
           imageExporter: widget.imageExporter,
+          mediaImporter: widget.mediaImporter,
+          liveScanner: widget.liveScanner,
           onSaveToVault: _saveSlipToVault,
           loadedSlip: _loadedSlip,
           loadedSlipRevision: _loadedSlipRevision,
