@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/emergency_slip.dart';
 import '../screens/camera_scanner_screen.dart';
 import '../services/code_scanner_service.dart';
+import '../services/desktop_webcam_service.dart';
 import '../services/documents_export_service.dart';
 import '../services/media_import_service.dart';
 import '../services/payload_builder.dart';
@@ -27,6 +28,8 @@ class SlipEditorScreen extends StatefulWidget {
     this.imageExporter,
     this.mediaImporter,
     this.liveScanner,
+    this.webcamPhotoCapturer,
+    this.isDesktopOverride,
     this.onSaveToVault,
     this.loadedSlip,
     this.loadedSlipRevision = 0,
@@ -40,6 +43,9 @@ class SlipEditorScreen extends StatefulWidget {
   final Future<Uint8List> Function(GlobalKey boundaryKey)? imageExporter;
   final MediaImportService? mediaImporter;
   final Future<ScannedCodeResult?> Function(BuildContext context)? liveScanner;
+  final Future<ScannedCodeResult?> Function(BuildContext context)?
+      webcamPhotoCapturer;
+  final bool? isDesktopOverride;
   final Future<void> Function(EmergencySlip slip)? onSaveToVault;
   final EmergencySlip? loadedSlip;
   final int loadedSlipRevision;
@@ -375,6 +381,9 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
     });
   }
 
+  bool get _isDesktopLaptop =>
+      DesktopWebcamService.isDesktopLaptop(override: widget.isDesktopOverride);
+
   Future<void> _openLiveCameraScanner() async {
     FocusManager.instance.primaryFocus?.unfocus();
     final scanner = widget.liveScanner;
@@ -383,11 +392,41 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
       scanned = await scanner(context);
     } else {
       scanned = await Navigator.of(context).push<ScannedCodeResult>(
-        MaterialPageRoute(builder: (_) => const CameraScannerScreen()),
+        MaterialPageRoute(
+          builder: (_) => CameraScannerScreen(
+            captureMode: CameraCaptureMode.liveScan,
+            isDesktopOverride: widget.isDesktopOverride,
+          ),
+        ),
       );
     }
     if (!mounted || scanned == null) return;
     _applyScannedCode(scanned);
+  }
+
+  Future<void> _takeCardPhoto() async {
+    if (_isDesktopLaptop) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      final capturer = widget.webcamPhotoCapturer;
+      final ScannedCodeResult? captured;
+      if (capturer != null) {
+        captured = await capturer(context);
+      } else {
+        captured = await Navigator.of(context).push<ScannedCodeResult>(
+          MaterialPageRoute(
+            builder: (_) => CameraScannerScreen(
+              captureMode: CameraCaptureMode.takePhoto,
+              isDesktopOverride: widget.isDesktopOverride,
+            ),
+          ),
+        );
+      }
+      if (!mounted || captured == null) return;
+      _applyScannedCode(captured);
+      return;
+    }
+
+    await _importFromSource(CardImportSource.cameraPhoto);
   }
 
   Future<void> _importFromSource(CardImportSource source) async {
@@ -641,11 +680,21 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                 ],
                 const SizedBox(height: 24),
 
-                // FEATURE 5: SCAN OR IMPORT PHYSICAL GIFT CARD / PRINTED QR
+                // FEATURE 5 & 7: SCAN OR IMPORT PHYSICAL GIFT CARD / PRINTED QR
                 Text(
                   'Scan or Import Physical Card / QR',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
+                if (_isDesktopLaptop) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Laptop webcam ready: hold physical QR paper or a gift '
+                    'card barcode in front of your webcam using Live Camera '
+                    'Scan or Take Card Photo.',
+                    key: const Key('desktop_webcam_hint'),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
                 const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,
@@ -662,10 +711,7 @@ class _SlipEditorScreenState extends State<SlipEditorScreen> {
                       key: const Key('import_camera_photo_button'),
                       label: CardImportSource.cameraPhoto.label,
                       compact: true,
-                      onPressed: _isImportingMedia
-                          ? null
-                          : () =>
-                              _importFromSource(CardImportSource.cameraPhoto),
+                      onPressed: _isImportingMedia ? null : _takeCardPhoto,
                     ),
                     MonochromeButton(
                       key: const Key('import_photos_album_button'),

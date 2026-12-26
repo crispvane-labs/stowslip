@@ -40,6 +40,8 @@ class StowSlipApp extends StatefulWidget {
     this.imageExporter,
     this.mediaImporter,
     this.liveScanner,
+    this.webcamPhotoCapturer,
+    this.isDesktopOverride,
     this.vaultStorage,
     this.biometricAuth,
     this.pinHashIterations = PinLockService.defaultIterations,
@@ -51,6 +53,9 @@ class StowSlipApp extends StatefulWidget {
   final Future<Uint8List> Function(GlobalKey boundaryKey)? imageExporter;
   final MediaImportService? mediaImporter;
   final Future<ScannedCodeResult?> Function(BuildContext context)? liveScanner;
+  final Future<ScannedCodeResult?> Function(BuildContext context)?
+      webcamPhotoCapturer;
+  final bool? isDesktopOverride;
   final VaultStorageService? vaultStorage;
   final BiometricAuthService? biometricAuth;
   final int pinHashIterations;
@@ -216,6 +221,8 @@ class _StowSlipAppState extends State<StowSlipApp> with WidgetsBindingObserver {
           imageExporter: widget.imageExporter,
           mediaImporter: widget.mediaImporter,
           liveScanner: widget.liveScanner,
+          webcamPhotoCapturer: widget.webcamPhotoCapturer,
+          isDesktopOverride: widget.isDesktopOverride,
           onSaveToVault: _saveSlipToVault,
           loadedSlip: _loadedSlip,
           loadedSlipRevision: _loadedSlipRevision,

@@ -119,6 +119,7 @@ void main() {
           initialThemeMode: ThemeMode.light,
           vaultStorage: InMemoryVaultStorageService(),
           mediaImporter: importer,
+          isDesktopOverride: false,
         ),
       );
       await tester.pumpAndSettle();
